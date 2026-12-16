@@ -30,6 +30,32 @@ func TestParseResources(t *testing.T) {
 	}
 }
 
+func TestSharedResourceReferences(t *testing.T) {
+	data := []byte(`{
+		"services":{
+			"worker":{"networks":["edge","edge","local"]},
+			"app":{"networks":["edge","alias","local","edge","alias"],
+			       "volumes":[{"type":"volume","source":"local"},{"type":"volume","source":"edge"}]}
+		},
+		"volumes":{"local":{"external":true,"name":"shared"},"edge":null},
+		"networks":{
+			"local":{"external":false},
+			"edge":{"external":true,"name":"shared"},
+			"alias":{"external":true,"name":"shared"}
+		}
+	}`)
+	resources, err := ParseResources(data)
+	want := []Resource{
+		{Kind: "network", Name: "shared", References: []ResourceReference{
+			{Service: "app", Key: "alias"}, {Service: "app", Key: "edge"}, {Service: "worker", Key: "edge"},
+		}},
+		{Kind: "volume", Name: "shared", References: []ResourceReference{{Service: "app", Key: "local"}}},
+	}
+	if err != nil || !reflect.DeepEqual(resources, want) {
+		t.Fatalf("shared references: %+v, %v", resources, err)
+	}
+}
+
 func TestResourceNetworkForms(t *testing.T) {
 	for _, networks := range []string{``, `,"networks":null`, `,"networks":{}`, `,"networks":[]`, `,"networks":["default"]`, `,"networks":{"default":{}}`} {
 		input := `{"services":{"app":{"image":"example"` + networks + `}},"networks":{"default":{"external":true,"name":"edge"}}}`
@@ -117,6 +143,10 @@ func TestResourceInventoryMatching(t *testing.T) {
 		{"network", "edge", `["qj46testswarmid12345678901","edge"]`, "present", "found"},
 		{"network", "edge", `["` + a + `","edge"]` + "\n" + `["` + a + `","other"]`, "unverified", "invalid_inventory"},
 		{"network", "edge", `{"ID":"` + a + `","Name":"edge"}`, "unverified", "invalid_inventory"},
+		{"network", "edge", `["abc","edge"] ["def","other"]`, "unverified", "invalid_inventory"},
+		{"network", "edge", `["abc","edge",null]`, "unverified", "invalid_inventory"},
+		{"network", "edge", `["abc",null]`, "unverified", "invalid_inventory"},
+		{"network", "edge", "[\"abc\",\"edge\"]\n[\"def\",\"other\"]\n[\"abc\",\"third\"]", "unverified", "invalid_inventory"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.kind+"/"+tc.reason+"/"+tc.name, func(t *testing.T) {
@@ -145,6 +175,53 @@ func TestResourceInventoryMatching(t *testing.T) {
 				t.Fatal(report)
 			}
 		})
+	}
+}
+
+func TestNetworkLookupMatchesLinearScan(t *testing.T) {
+	// Unsorted Docker output: overlapping IDs, duplicate names, and names
+	// matching either the same network's ID prefix or a different one.
+	rows := [][2]string{
+		{"z9", "last"}, {"abc8", "abc"}, {"AbC0", "AbC"}, {"b7", "shared"},
+		{"a", "first"}, {"abc1", "edge"}, {"y5", "shared"}, {"x3", "z9"}, {"c6", "c6"},
+	}
+	var data strings.Builder
+	names := []string{"missing", "0", "abd", "zz", "abc123"}
+	for _, row := range rows {
+		encoded, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data.Write(encoded)
+		data.WriteString("\r\n")
+		names = append(names, row[1])
+		for i := 1; i <= len(row[0]); i++ {
+			names = append(names, row[0][:i])
+		}
+	}
+	resources := make([]Resource, len(names))
+	for i, name := range names {
+		resources[i] = Resource{Kind: "network", Name: name}
+	}
+	calls := 0
+	report := CheckResources(resources, "test", func(kind string) ([]byte, error) {
+		calls++
+		return []byte(data.String()), nil
+	})
+	if calls != 1 || len(report.Results) != len(names) {
+		t.Fatalf("queries=%d results=%d", calls, len(report.Results))
+	}
+	for i, name := range names {
+		matches := 0
+		for _, row := range rows {
+			if row[1] == name || strings.HasPrefix(row[0], name) {
+				matches++
+			}
+		}
+		want := []string{"not_found", "found", "ambiguous_reference"}[min(matches, 2)]
+		if got := report.Results[i]; got.CheckedName != name || got.Reason != want {
+			t.Errorf("%q: got %q (%s), want %s", name, got.CheckedName, got.Reason, want)
+		}
 	}
 }
 

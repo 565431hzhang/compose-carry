@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -105,6 +106,30 @@ func ParseResources(data []byte) ([]Resource, error) {
 	return resources, nil
 }
 
+// An empty name means the definition is managed by Compose, not external.
+func externalResourceName(raw json.RawMessage, key string) (string, error) {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return "", nil
+	}
+	def, err := object(raw)
+	if err != nil {
+		return "", err
+	}
+	var external bool
+	if flag, exists := def["external"]; exists {
+		if bytes.Equal(bytes.TrimSpace(flag), []byte("null")) || json.Unmarshal(flag, &external) != nil {
+			return "", errors.New("invalid external flag")
+		}
+	}
+	if !external {
+		return "", nil
+	}
+	if _, exists := def["name"]; exists {
+		return text(def, "name", true)
+	}
+	return key, nil
+}
+
 func parseResources(data []byte) ([]Resource, error) {
 	if err := checkJSON(data); err != nil {
 		return nil, err
@@ -117,8 +142,9 @@ func parseResources(data []byte) ([]Resource, error) {
 	if err != nil {
 		return nil, err
 	}
-	found := map[string]*Resource{}
+	found := map[[2]string]*Resource{}
 	definitionsByKind := map[string]map[string]json.RawMessage{}
+	resolvedNames := map[[2]string]string{}
 	add := func(service, kind, key string, implicit bool) error {
 		definitions, exists := root[kind+"s"]
 		if !exists && implicit {
@@ -140,41 +166,26 @@ func parseResources(data []byte) ([]Resource, error) {
 			}
 			return errors.New("unknown resource reference")
 		}
-		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			return nil
-		}
-		def, err := object(raw)
-		if err != nil {
-			return err
-		}
-		external := false
-		if raw, exists := def["external"]; exists {
-			if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &external) != nil {
-				return errors.New("invalid external flag")
-			}
-		}
-		if !external {
-			return nil
-		}
-		name := key
-		if _, exists := def["name"]; exists {
-			name, err = text(def, "name", true)
+		ref := [2]string{kind, key}
+		name, cached := resolvedNames[ref]
+		if !cached {
+			var err error
+			name, err = externalResourceName(raw, key)
 			if err != nil {
 				return err
 			}
+			resolvedNames[ref] = name
 		}
-		id, _ := json.Marshal([]string{kind, name})
-		if found[string(id)] == nil {
-			found[string(id)] = &Resource{Kind: kind, Name: name, References: []ResourceReference{}}
+		if name == "" {
+			return nil
 		}
-		resource := found[string(id)]
-		ref := ResourceReference{Service: service, Key: key}
-		for _, existing := range resource.References {
-			if existing == ref {
-				return nil
-			}
+		id := [2]string{kind, name}
+		resource := found[id]
+		if resource == nil {
+			resource = &Resource{Kind: kind, Name: name}
+			found[id] = resource
 		}
-		resource.References = append(resource.References, ref)
+		resource.References = append(resource.References, ResourceReference{Service: service, Key: key})
 		return nil
 	}
 	for service, raw := range services {
@@ -265,6 +276,7 @@ func parseResources(data []byte) ([]Resource, error) {
 			}
 			return a.Key < b.Key
 		})
+		r.References = slices.Compact(r.References)
 		resources = append(resources, *r)
 	}
 	sort.Slice(resources, func(i, j int) bool {
@@ -276,42 +288,66 @@ func parseResources(data []byte) ([]Resource, error) {
 	return resources, nil
 }
 
-type inventoryEntry struct{ name, id string }
+type networkEntry struct{ id, name string }
 
-func parseInventory(kind string, data []byte) ([]inventoryEntry, error) {
+type resourceInventory struct {
+	names    map[string]int
+	networks []networkEntry // sorted by ID so all matches for a prefix are adjacent
+}
+
+func parseInventory(kind string, data []byte) (resourceInventory, error) {
 	invalid := errors.New("invalid inventory")
 	if len(data) > MaxInputBytes {
-		return nil, invalid
+		return resourceInventory{}, invalid
 	}
-	entries := []inventoryEntry{}
-	ids := map[string]bool{}
-	for _, line := range bytes.Split(data, []byte("\n")) {
+	inv := resourceInventory{names: make(map[string]int)}
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 {
 			continue
 		}
-		if checkJSON(line) != nil {
-			return nil, invalid
-		}
-		entry := inventoryEntry{}
+		// Each projection is one string or a pair of strings. Unmarshal checks
+		// the full line, and neither shape admits objects with duplicate keys.
 		if kind == "volume" {
-			if json.Unmarshal(line, &entry.name) != nil || entry.name == "" {
-				return nil, invalid
+			var name string
+			if json.Unmarshal(line, &name) != nil || name == "" {
+				return resourceInventory{}, invalid
 			}
+			inv.names[name]++
 		} else {
 			var pair []string
 			if json.Unmarshal(line, &pair) != nil || len(pair) != 2 || pair[1] == "" || pair[0] == "" || strings.Trim(pair[0], "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
-				return nil, invalid
+				return resourceInventory{}, invalid
 			}
-			entry = inventoryEntry{name: pair[1], id: pair[0]}
-			if ids[entry.id] {
-				return nil, invalid
-			}
-			ids[entry.id] = true
+			inv.names[pair[1]]++
+			inv.networks = append(inv.networks, networkEntry{id: pair[0], name: pair[1]})
 		}
-		entries = append(entries, entry)
 	}
-	return entries, nil
+	slices.SortFunc(inv.networks, func(a, b networkEntry) int { return strings.Compare(a.id, b.id) })
+	for i := 1; i < len(inv.networks); i++ {
+		if inv.networks[i-1].id == inv.networks[i].id {
+			return resourceInventory{}, invalid
+		}
+	}
+	return inv, nil
+}
+
+// Count distinct candidates only until the reference is known to be ambiguous.
+func (inv resourceInventory) matches(name string) int {
+	count := inv.names[name]
+	if len(inv.networks) == 0 || count > 1 {
+		return count
+	}
+	start := sort.Search(len(inv.networks), func(i int) bool { return inv.networks[i].id >= name })
+	for _, network := range inv.networks[start:] {
+		if count > 1 || !strings.HasPrefix(network.id, name) {
+			break
+		}
+		if network.name != name { // already counted exact names above
+			count++
+		}
+	}
+	return count
 }
 
 func unresolvedName(name string) bool {
@@ -330,8 +366,8 @@ func CheckResourcesWithMap(resources []Resource, dockerContext string, mapping R
 }
 
 func checkResources(resources []Resource, dockerContext string, mapping ResourceMap, query func(string) ([]byte, error)) ResourceReport {
-	report := ResourceReport{Scope: ResourceScope, DockerContext: dockerContext, Results: []ResourceResult{}}
-	inventories := map[string][]inventoryEntry{}
+	report := ResourceReport{Scope: ResourceScope, DockerContext: dockerContext, Results: make([]ResourceResult, 0, len(resources))}
+	inventories := map[string]resourceInventory{}
 	reasons := map[string]string{}
 	for _, kind := range []string{"volume", "network"} {
 		needed := false
@@ -364,13 +400,7 @@ func checkResources(resources []Resource, dockerContext string, mapping Resource
 			result.Reason = "unresolved_name"
 		case result.Reason != "":
 		default:
-			matches := 0
-			for _, entry := range inventories[r.Kind] {
-				if entry.name == result.CheckedName || (r.Kind == "network" && strings.HasPrefix(entry.id, result.CheckedName)) {
-					matches++
-				}
-			}
-			switch matches {
+			switch inventories[r.Kind].matches(result.CheckedName) {
 			case 0:
 				result.Status = "missing"
 				result.Reason = "not_found"
