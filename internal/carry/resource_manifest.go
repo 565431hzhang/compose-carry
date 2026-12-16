@@ -163,7 +163,7 @@ func ParseResourceMap(data []byte) (ResourceMap, error) {
 		result[category] = map[string]string{}
 		for from := range names {
 			to, err := text(names, from, true)
-			if err != nil || unresolvedName(from) || unresolvedName(to) {
+			if err != nil || UnresolvedName(from) || UnresolvedName(to) {
 				return nil, invalid
 			}
 			result[category][from] = to
@@ -190,7 +190,7 @@ func (paths ResourceMap) Validate(resources []Resource) error {
 			return invalid
 		}
 		for from, to := range names {
-			if !known[[2]string{category, from}] || unresolvedName(from) || unresolvedName(to) {
+			if !known[[2]string{category, from}] || UnresolvedName(from) || UnresolvedName(to) {
 				return invalid
 			}
 		}

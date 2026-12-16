@@ -10,12 +10,17 @@ import (
 	"github.com/565431hzhang/compose-carry/internal/carry"
 )
 
-const bundleUsage = `Recommended Linux workflow (prepare rendered Compose JSON first):
+const bundleUsage = `Recommended Linux workflow:
+  docker compose config --format json | compose-carry export --config - [--out carry.json]
   compose-carry export --config compose.json [--out carry.json]
+  compose-carry inspect [--bundle carry.json] [--path-map paths.json]
+    [--resource-map names.json] [--format text|json]
   compose-carry check [--bundle carry.json] [--docker-context NAME]
     [--path-map paths.json] [--resource-map names.json] [--all]
     [--fail-on-excluded] [--format text|json]
 Transfer only carry.json yourself. Export never queries Docker; success means written, not verified.
+Inspect previews source observations and mapped names/paths offline, on any platform.
+Inspect exits 0 for a valid preview (even with source gaps), 2 on errors; it never tests the destination.
 Check scans local paths; a Docker context may point elsewhere. No context means external resources stay unverified.
 Default output hides successful rows, not exclusions. --all changes display only.
 Strict exclusions apply to the path section, even when external resources are present.
@@ -33,12 +38,14 @@ func runBundle(command string, args []string, out, errOut io.Writer, runner reso
 		flags.StringVar(&output, "out", "carry.json", "new check bundle")
 	} else {
 		flags.StringVar(&bundle, "bundle", "carry.json", "source check bundle")
-		flags.StringVar(&contextName, "docker-context", "", "explicit Docker context for external resources")
 		flags.StringVar(&pathMap, "path-map", "", "exact path mappings")
 		flags.StringVar(&resourceMap, "resource-map", "", "exact resource name mappings")
 		flags.StringVar(&format, "format", "text", "text or json")
-		flags.BoolVar(&all, "all", false, "show successful rows as well")
-		flags.BoolVar(&strict, "fail-on-excluded", false, "fail on recorded path exclusions")
+		if command == "check" {
+			flags.StringVar(&contextName, "docker-context", "", "explicit Docker context for external resources")
+			flags.BoolVar(&all, "all", false, "show successful rows as well")
+			flags.BoolVar(&strict, "fail-on-excluded", false, "fail on recorded path exclusions")
+		}
 	}
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -52,14 +59,17 @@ func runBundle(command string, args []string, out, errOut io.Writer, runner reso
 	if flags.NArg() != 0 {
 		return fail(fmt.Errorf("unexpected positional arguments"))
 	}
-	if runtime.GOOS != "linux" {
-		return fail(fmt.Errorf("export/check host scanning requires Linux; use compare for offline checks on other platforms"))
+	if name := emptyOption(flags); name != "" {
+		return fail(fmt.Errorf("--%s requires a nonempty value", name))
+	}
+	if command != "inspect" && runtime.GOOS != "linux" {
+		return fail(fmt.Errorf("export/check host scanning requires Linux; use inspect or compare for offline review"))
 	}
 	if command == "export" {
 		if config == "" || output == "" {
 			return fail(fmt.Errorf("export requires --config and a nonempty output path"))
 		}
-		data, err := carry.ReadInput(config)
+		data, err := readConfig(config)
 		if err != nil {
 			return fail(err)
 		}
@@ -77,29 +87,40 @@ func runBundle(command string, args []string, out, errOut io.Writer, runner reso
 				continue
 			}
 			checked++
-			if e.Source.State != "observed" || e.Source.Type != e.Expected {
+			if !e.SourceOK() {
 				unverified++
 			}
 		}
-		_, err = fmt.Fprintf(out, "Exported %q: paths=%d source_unverified=%d path_excluded=%d external_resources=%d (not queried).\nExport is not verification. Names and paths may be sensitive.\nTransfer this file, then run check --bundle with its destination path; add --docker-context NAME for external resources.\n", output, checked, unverified, excluded, len(b.Resources.Resources))
+		unresolved := 0
+		for _, r := range b.Resources.Resources {
+			if carry.UnresolvedName(r.Name) {
+				unresolved++
+			}
+		}
+		_, err = fmt.Fprintf(out, "Exported %q: paths=%d source_unverified=%d path_excluded=%d external_resources=%d (not queried) unresolved_names=%d.\nExport is not verification. Names and paths may be sensitive.\n", output, checked, unverified, excluded, len(b.Resources.Resources), unresolved)
 		if err != nil {
 			return fail(fmt.Errorf("cannot write export summary; bundle was already written"))
 		}
-		if checked+len(b.Resources.Resources) == 0 {
-			if _, err := fmt.Fprintln(out, "No in-scope dependencies to check."); err != nil {
-				return fail(fmt.Errorf("cannot write export summary"))
-			}
+		switch {
+		case checked+len(b.Resources.Resources) == 0:
+			_, err = fmt.Fprintln(out, "No in-scope dependencies to check.")
+		case unverified != 0 || unresolved != 0:
+			_, err = fmt.Fprintln(out, "Run compose-carry inspect to review source issues before transfer. For a custom filename, add --bundle PATH.")
+		case len(b.Resources.Resources) != 0:
+			_, err = fmt.Fprintln(out, "Transfer this file, then run compose-carry check --docker-context NAME on the destination. For a custom filename, add --bundle PATH.")
+		default:
+			_, err = fmt.Fprintln(out, "Transfer this file, then run compose-carry check on the destination. For a custom filename, add --bundle PATH.")
+		}
+		if err != nil {
+			return fail(fmt.Errorf("cannot write export summary; bundle was already written"))
 		}
 		return 0
 	}
-	contextSet := false
-	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "docker-context" {
-			contextSet = true
-		}
-	})
-	if bundle == "" || (format != "text" && format != "json") || (contextSet && !validDockerContext(contextName)) {
-		return fail(fmt.Errorf("invalid check bundle, format or Docker context"))
+	if format != "text" && format != "json" {
+		return fail(fmt.Errorf("--format must be text or json"))
+	}
+	if contextName != "" && !validDockerContext(contextName) {
+		return fail(fmt.Errorf("invalid --docker-context; specify a Docker context name"))
 	}
 	data, err := carry.ReadInput(bundle)
 	if err != nil {
@@ -130,6 +151,16 @@ func runBundle(command string, args []string, out, errOut io.Writer, runner reso
 		if err != nil {
 			return fail(err)
 		}
+	}
+	if command == "inspect" {
+		view, err := carry.InspectBundle(b, paths, mapping)
+		if err != nil {
+			return fail(err)
+		}
+		if err := writeInspection(out, view, format); err != nil {
+			return fail(fmt.Errorf("cannot write offline preview"))
+		}
+		return 0
 	}
 	report, err := carry.CheckBundle(b, paths, mapping, contextName, resourceQuery(contextName, runner), all, strict)
 	if err != nil {

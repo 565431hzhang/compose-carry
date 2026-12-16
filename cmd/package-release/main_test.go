@@ -233,6 +233,15 @@ func smokeOffline(t *testing.T, executable string) {
 	if err != nil || len(m.Resources) != 1 || m.Resources[0].Name != "shared" {
 		t.Fatal(m, err)
 	}
+	previewFile := filepath.Join(root, "preview.json")
+	if err := carry.WriteBundle(previewFile, carry.Bundle{Kind: carry.BundleKind, Version: 1, Paths: source, Resources: m}); err != nil {
+		t.Fatal(err)
+	}
+	out = invoke(0, "inspect", "--bundle", previewFile, "--format", "json")
+	var view carry.Inspection
+	if json.Unmarshal(out, &view) != nil || view.Kind != "compose-carry.inspect" || view.Summary.SourceOK != 1 || len(view.Resources) != 1 || view.Resources[0].Status != "planned" {
+		t.Fatal(string(out))
+	}
 	if runtime.GOOS != "linux" {
 		for _, args := range [][]string{
 			{"source", "--config", config, "--out", "no-source.json"},
@@ -250,7 +259,7 @@ func smokeOffline(t *testing.T, executable string) {
 			}
 		}
 	}
-	t.Logf("native %s/%s package: offline comparison, manifest export and platform guards passed", runtime.GOOS, runtime.GOARCH)
+	t.Logf("native %s/%s package: offline inspection, comparison, manifest export and platform guards passed", runtime.GOOS, runtime.GOARCH)
 }
 
 func TestReleaseArtifacts(t *testing.T) {

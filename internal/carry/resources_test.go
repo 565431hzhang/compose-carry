@@ -130,6 +130,8 @@ func TestResourceInventoryMatching(t *testing.T) {
 		{"volume", "dat", "\"data\"\n", "missing", "not_found"},
 		{"volume", "data", "\"data\"\n\"data\"\n", "unverified", "ambiguous_reference"},
 		{"volume", "data", "null\n", "unverified", "invalid_inventory"},
+		{"volume", "data", "\"data\"\n\"bad\xff\"", "unverified", "invalid_inventory"},
+		{"network", "edge", "[\"abc\",\"ed\xffge\"]", "unverified", "invalid_inventory"},
 		{"volume", "data", "\"data\"\nnot JSON", "unverified", "invalid_inventory"},
 		{"volume", "data", "\"data\" \"extra\"", "unverified", "invalid_inventory"},
 		{"network", "edge", `["` + a + `","edge"]` + "\n", "present", "found"},

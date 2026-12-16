@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strings"
+	"unicode/utf8"
 )
 
 type Dependency struct {
@@ -29,6 +31,10 @@ func dependency(service, kind, reference, path string) Dependency {
 
 // Reject duplicate keys instead of accepting the last value of an ambiguous input.
 func checkJSON(data []byte) error {
+	// encoding/json would otherwise replace invalid bytes in paths and names.
+	if !utf8.Valid(data) {
+		return errors.New("JSON must be UTF-8")
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	var value func(int) error
@@ -117,8 +123,55 @@ func array(obj map[string]json.RawMessage, key string) ([]json.RawMessage, error
 	return a, nil
 }
 
+var errNamedBindDevice = errors.New("local named bind requires a canonical absolute Linux path in driver_opts.device; check the rendered Compose JSON")
+
+// Only the local driver's bind syntax makes device a host path. Other drivers
+// may store remote endpoints or credentials in their options.
+func namedBindDevice(raw json.RawMessage) (string, error) {
+	if raw == nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return "", nil
+	}
+	def, err := object(raw)
+	if err != nil {
+		return "", err
+	}
+	external, err := isExternal(def)
+	if err != nil || external {
+		return "", err
+	}
+	driver, err := text(def, "driver", false)
+	if err != nil || (driver != "" && driver != "local") || def["driver_opts"] == nil {
+		return "", err
+	}
+	opts, err := object(def["driver_opts"])
+	if err != nil {
+		return "", err
+	}
+	fs, err := text(opts, "type", false)
+	if err != nil || fs != "none" {
+		return "", err
+	}
+	flags, err := text(opts, "o", false)
+	if err != nil {
+		return "", err
+	}
+	for flag := range strings.SplitSeq(flags, ",") {
+		if flag == "bind" || flag == "rbind" {
+			device, err := text(opts, "device", true)
+			if err != nil || !validPath(device) {
+				return "", errNamedBindDevice
+			}
+			return device, nil
+		}
+	}
+	return "", nil
+}
+
 func ParseCompose(data []byte) ([]Dependency, error) {
 	deps, err := parseCompose(data)
+	if errors.Is(err, errNamedBindDevice) {
+		return nil, errNamedBindDevice
+	}
 	if err != nil {
 		return nil, errors.New("invalid Compose JSON; use docker compose config --format json and check service dependency definitions")
 	}
@@ -139,6 +192,37 @@ func parseCompose(data []byte) ([]Dependency, error) {
 	}
 	deps := []Dependency{}
 	definitionsByKind := map[string]map[string]json.RawMessage{}
+	lookup := func(field, key string) (json.RawMessage, error) {
+		definitions := definitionsByKind[field]
+		if definitions == nil {
+			var err error
+			definitions, err = object(root[field])
+			if err != nil {
+				return nil, err
+			}
+			definitionsByKind[field] = definitions
+		}
+		return definitions[key], nil
+	}
+	devices := map[string]string{}
+	volumeDevice := func(key string) (string, error) {
+		if key == "" || root["volumes"] == nil {
+			return "", nil
+		}
+		if device, cached := devices[key]; cached {
+			return device, nil
+		}
+		raw, err := lookup("volumes", key)
+		if err != nil {
+			return "", err
+		}
+		device, err := namedBindDevice(raw)
+		if err != nil {
+			return "", err
+		}
+		devices[key] = device
+		return device, nil
+	}
 	for service, raw := range services {
 		if service == "" {
 			return nil, errors.New("empty service")
@@ -165,15 +249,31 @@ func parseCompose(data []byte) ([]Dependency, error) {
 				return nil, err
 			}
 			reference := fmt.Sprintf("volumes[%d]:%s", i, target)
-			if kind != "bind" {
-				deps = append(deps, dependency(service, "excluded", reference, ""))
-				continue
+			var source string
+			switch kind {
+			case "bind":
+				source, err = text(mount, "source", true)
+				if err != nil {
+					return nil, err
+				}
+			case "volume":
+				key, err := text(mount, "source", false)
+				if err != nil {
+					return nil, err
+				}
+				device, err := volumeDevice(key)
+				if err != nil {
+					return nil, err
+				}
+				if device != "" {
+					kind, source = "named_bind", device
+					reference += " (volume:" + key + ")"
+				}
 			}
-			source, err := text(mount, "source", true)
-			if err != nil {
-				return nil, err
+			if source == "" {
+				kind = "excluded"
 			}
-			deps = append(deps, dependency(service, "bind", reference, source))
+			deps = append(deps, dependency(service, kind, reference, source))
 		}
 		for _, field := range []string{"configs", "secrets"} {
 			refs, err := array(svc, field)
@@ -195,15 +295,11 @@ func parseCompose(data []byte) ([]Dependency, error) {
 				if name == "" {
 					return nil, errors.New("empty reference")
 				}
-				definitions := definitionsByKind[field]
-				if definitions == nil {
-					definitions, err = object(root[field])
-					if err != nil {
-						return nil, err
-					}
-					definitionsByKind[field] = definitions
+				definition, err := lookup(field, name)
+				if err != nil {
+					return nil, err
 				}
-				def, err := object(definitions[name])
+				def, err := object(definition)
 				if err != nil {
 					return nil, err
 				}

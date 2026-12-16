@@ -33,6 +33,7 @@ services:
     volumes:
       - ./data:/data
       - named:/named
+      - named-data:/shared
     configs:
       - settings
     secrets:
@@ -45,6 +46,12 @@ secrets:
     file: ./secret
 volumes:
   named: {}
+  named-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind,ro
+      device: ` + filepath.Join(root, "data") + `
 `
 	input := filepath.Join(root, "compose.yaml")
 	if err := os.WriteFile(input, []byte(compose), 0600); err != nil {
@@ -62,8 +69,11 @@ volumes:
 	counts := map[string]int{}
 	for _, d := range deps {
 		counts[d.Kind]++
+		if d.Kind == "named_bind" && d.Path != filepath.Join(root, "data") {
+			t.Fatalf("wrong named bind from Compose: %+v", d)
+		}
 	}
-	if counts["bind"] != 1 || counts["config"] != 1 || counts["secret"] != 1 || counts["excluded"] != 1 {
+	if counts["bind"] != 1 || counts["named_bind"] != 1 || counts["config"] != 1 || counts["secret"] != 1 || counts["excluded"] != 1 {
 		t.Fatal(counts)
 	}
 	source, err := carry.Source(deps)

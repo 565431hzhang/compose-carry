@@ -8,6 +8,9 @@
 /carry.json
 /source.json
 /target.json
+/resources.json
+/paths.json
+/names.json
 *.snapshot.json
 .env
 .env.*

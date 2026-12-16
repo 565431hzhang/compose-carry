@@ -18,6 +18,7 @@ import (
 )
 
 const resourcesUsage = `compose-carry resources (--config compose.json | --manifest resources.json) --docker-context NAME [--resource-map names.json] [--format text|json]
+Use --config - to read rendered Compose JSON from stdin (16 MiB maximum).
 Checks referenced external volumes/networks through the selected Docker context.
 May contact a remote daemon. Does not verify contents, settings or application readiness.
 Exit: 0 at least one resource and all present; 1 missing/unverified/no resources; 2 input/output error.
@@ -132,14 +133,19 @@ func runResources(args []string, out, errOut io.Writer, runner resourceRunner) i
 		}
 		return fail("invalid resources arguments; use resources --help")
 	}
+	if name := emptyOption(flags); name != "" {
+		return fail("--" + name + " requires a nonempty value")
+	}
 	if flags.NArg() != 0 || (config == "") == (manifest == "") || !validDockerContext(dockerContext) || (format != "text" && format != "json") {
 		return fail("resources requires exactly one of --config or --manifest, an explicit --docker-context, and --format text|json")
 	}
-	input := config
+	var data []byte
+	var err error
 	if manifest != "" {
-		input = manifest
+		data, err = carry.ReadInput(manifest)
+	} else {
+		data, err = readConfig(config)
 	}
-	data, err := carry.ReadInput(input)
 	if err != nil {
 		return fail(err.Error())
 	}

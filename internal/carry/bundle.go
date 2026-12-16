@@ -135,14 +135,18 @@ func CombineReports(paths Report, resources ResourceReport, all, strict bool) Bu
 	return r
 }
 
-func CheckBundle(b Bundle, paths map[string]string, mapping ResourceMap, dockerContext string, query func(string) ([]byte, error), all, strict bool) (BundleReport, error) {
+func (b Bundle) validateMaps(paths map[string]string, mapping ResourceMap) error {
 	if err := b.Validate(); err != nil {
-		return BundleReport{}, err
+		return err
 	}
 	if err := ValidatePathMap(b.Paths, paths); err != nil {
-		return BundleReport{}, err
+		return err
 	}
-	if err := mapping.Validate(b.Resources.Resources); err != nil {
+	return mapping.Validate(b.Resources.Resources)
+}
+
+func CheckBundle(b Bundle, paths map[string]string, mapping ResourceMap, dockerContext string, query func(string) ([]byte, error), all, strict bool) (BundleReport, error) {
+	if err := b.validateMaps(paths, mapping); err != nil {
 		return BundleReport{}, err
 	}
 	target, err := TargetWithPaths(b.Paths, paths)
@@ -157,7 +161,12 @@ func CheckBundle(b Bundle, paths map[string]string, mapping ResourceMap, dockerC
 	if dockerContext == "" {
 		resources = ResourceReport{Scope: ResourceScope, Results: []ResourceResult{}}
 		for _, r := range b.Resources.Resources {
-			resources.Results = append(resources.Results, ResourceResult{Resource: r, CheckedName: mapping.checkedName(r), Status: "unverified", Reason: "context_required", Hint: "Run check with --docker-context NAME to verify external resources."})
+			result := ResourceResult{Resource: r, CheckedName: mapping.checkedName(r), Status: "unverified", Reason: "context_required", Hint: "Run check with --docker-context NAME to verify external resources."}
+			if UnresolvedName(result.CheckedName) {
+				result.Reason = "unresolved_name"
+				result.Hint = resourceHint(result.Reason)
+			}
+			resources.Results = append(resources.Results, result)
 			resources.Summary.Unverified++
 		}
 	} else {

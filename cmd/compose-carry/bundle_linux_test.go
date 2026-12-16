@@ -137,7 +137,7 @@ func TestBundleLinuxWorkflow(t *testing.T) {
 			t.Fatal(code, out.String(), stderr.String())
 		}
 	}
-	for _, invalid := range [][]string{{"--path-map", names}, {"--resource-map", paths}, {"--docker-context", ""}, {"--format", "xml"}} {
+	for _, invalid := range [][]string{{"--path-map", names}, {"--resource-map", paths}, {"--path-map="}, {"--resource-map="}, {"--docker-context", ""}, {"--format", "xml"}} {
 		args := append([]string{"--bundle", bundle}, invalid...)
 		if runBundle("check", args, &out, &stderr, never) != 2 {
 			t.Fatal("accepted invalid input", args)
@@ -192,6 +192,26 @@ func TestBundleLinuxCases(t *testing.T) {
 				t.Fatal(out.String())
 			}
 		})
+	}
+}
+
+func TestBundleUnresolvedNameWithoutContext(t *testing.T) {
+	b, err := carry.ExportBundle([]byte(`{"services":{"app":{"networks":["a","b"]}},"networks":{"a":{"external":true,"name":"${NET}"},"b":{"external":true,"name":"edge"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := carry.CheckBundle(b, nil, nil, "", func(string) ([]byte, error) {
+		t.Fatal("queried Docker without context")
+		return nil, nil
+	}, false, false)
+	if err != nil || report.ExitCode != 1 || report.Resources.Summary.Unverified != 2 || len(report.Resources.Results) != 2 {
+		t.Fatal(report, err)
+	}
+	for _, r := range report.Resources.Results {
+		want := map[string]string{"${NET}": "unresolved_name", "edge": "context_required"}
+		if r.Reason != want[r.Name] || r.Hint == "" {
+			t.Fatal(r)
+		}
 	}
 }
 

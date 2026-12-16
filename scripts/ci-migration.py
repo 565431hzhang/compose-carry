@@ -64,15 +64,17 @@ class Servers:
         return self.execute(name, ['cat', '/carry/' + filename])
 
     def source(self, name):
-        self.shell(name, 'mkdir /carry/data /carry/locked; touch /carry/config /carry/locked/file; chmod 700 /carry/locked; chown 1000:1000 /carry/data /carry/config')
+        self.shell(name, 'mkdir /carry/data /carry/shared /carry/locked; touch /carry/config /carry/locked/file; chmod 700 /carry/locked; chown 1000:1000 /carry/data /carry/config')
         config = {'name': 'carry-ci', 'services': {'app': {'image': 'busybox:latest',
             'environment': {'PASSWORD': 'private-ci-not-exported'}, 'volumes': [
             {'type': 'bind', 'source': '/carry/data', 'target': '/data'},
             {'type': 'bind', 'source': '/carry/locked/file', 'target': '/locked'},
+            {'type': 'volume', 'source': 'shared', 'target': '/shared'},
             {'type': 'volume', 'source': 'external', 'target': '/external'}],
             'configs': ['settings'], 'networks': ['edge']}},
             'configs': {'settings': {'file': '/carry/config'}},
-            'volumes': {'external': {'external': True, 'name': 'carry-ci-volume'}},
+            'volumes': {'external': {'external': True, 'name': 'carry-ci-volume'},
+                        'shared': {'driver': 'local', 'driver_opts': {'type': 'none', 'o': 'bind,ro', 'device': '/carry/shared'}}},
             'networks': {'edge': {'external': True, 'name': 'carry-ci-network'}}}
         self.put(name, 'compose.json', json.dumps(config).encode())
         rendered = self.execute(name, ['docker', 'compose', '-f', '/carry/compose.json', 'config', '--format', 'json'])
@@ -85,8 +87,8 @@ class Servers:
         config['services']['app']['volumes'].pop(1)
         self.put(name, 'compose-clean.json', json.dumps(config).encode())
         rendered = self.execute(name, ['docker', 'compose', '-f', '/carry/compose-clean.json', 'config', '--format', 'json'])
-        self.put(name, 'clean.json', rendered)
-        self.shell(name, 'cd /carry; /usr/local/bin/compose-carry export --config clean.json', user='1000:1000')
+        self.execute(name, ['compose-carry', 'export', '--config', '-', '--out', '/carry/carry.json'], rendered)
+        self.execute(name, ['test', '!', '-e', '/carry/clean.json'])
         bundle = self.get(name, 'carry.json')
         assert len(bundle) <= LIMIT and b'private-ci-not-exported' not in bundle and b'PASSWORD' not in bundle
         print('PASS: single export bundle retains source evidence without configuration secrets', flush=True)
@@ -104,27 +106,43 @@ class Servers:
         gaps = json.loads(self.execute(name, args, expected=1))
         assert {r['status'] for r in gaps['paths']['results']} == {'target_missing', 'type_mismatch', 'excluded'}
         assert gaps['resources']['summary']['missing'] == 2
-        self.shell(name, 'rm /carry/data; mkdir /carry/data; touch /carry/config; chown 1000:1000 /carry/data /carry/config')
+        shared = [r for r in gaps['paths']['results'] if r['dependency']['kind'] == 'named_bind']
+        assert len(shared) == 1 and shared[0]['target_path'] == '/carry/shared' and shared[0]['status'] == 'target_missing'
+        self.shell(name, 'rm /carry/data; mkdir /carry/data; touch /carry/config /carry/shared; chown 1000:1000 /carry/data /carry/config')
         self.execute(name, ['docker', 'volume', 'create', 'carry-ci-volume-renamed'])
         self.execute(name, ['docker', 'network', 'create', '--internal', 'carry-ci-network-renamed'])
         self.put(name, 'names.json', json.dumps({'volumes': {'carry-ci-volume': 'carry-ci-volume-renamed'}, 'networks': {'carry-ci-network': 'carry-ci-network-renamed'}}).encode())
         args += ['--resource-map', '/carry/names.json']
+        wrong = json.loads(self.execute(name, args, expected=1))
+        assert wrong['paths']['summary']['type_mismatch'] == 1 and wrong['resources']['summary']['present'] == 2
+        assert any(r['dependency']['kind'] == 'named_bind' and r['expected'] == 'directory' and r['target']['type'] == 'file' for r in wrong['paths']['results'])
+        self.shell(name, 'rm /carry/shared; mkdir /carry/shared')
         repaired = json.loads(self.execute(name, args))
-        assert repaired['exit_code'] == 0 and repaired['paths']['summary']['matched'] == 2
+        assert repaired['exit_code'] == 0 and repaired['paths']['summary']['matched'] == 3
         assert repaired['resources']['summary']['present'] == 2 and repaired['resources']['results'] == []
         assert len(repaired['paths']['results']) == 1 and repaired['paths']['results'][0]['status'] == 'excluded'
         self.execute(name, args + ['--fail-on-excluded'], expected=1)
-        self.shell(name, 'mv /carry/data /carry/moved')
-        self.put(name, 'paths.json', b'{"/carry/data":"/carry/moved"}')
+        self.shell(name, 'mv /carry/data /carry/moved; mv /carry/shared /carry/relocated')
+        self.put(name, 'paths.json', b'{"/carry/data":"/carry/moved","/carry/shared":"/carry/relocated"}')
         args += ['--path-map', '/carry/paths.json']
+        preview = json.loads(self.execute(name, ['compose-carry', 'inspect', '--bundle', '/carry/carry.json', '--format', 'json',
+                                                '--path-map', '/carry/paths.json', '--resource-map', '/carry/names.json']))
+        assert preview['summary']['source_ok'] == 3 and preview['summary']['excluded'] == 1
+        assert all(p['status'] in ('source_ok', 'excluded') and 'target' not in p for p in preview['paths'])
+        assert all(r['status'] == 'planned' for r in preview['resources'])
         mapped = json.loads(self.execute(name, args + ['--all']))
+        assert {p['dependency']['id']: p['target_path'] for p in preview['paths']} == {p['dependency']['id']: p['target_path'] for p in mapped['paths']['results']}
+        assert {(r['kind'], r['name']): r['checked_name'] for r in preview['resources']} == {
+            (r['kind'], r['name']): r['checked_name'] for r in mapped['resources']['results']}
         assert any(r['target_path'] == '/carry/moved' for r in mapped['paths']['results'])
+        assert any(r['dependency']['kind'] == 'named_bind' and r['target_path'] == '/carry/relocated' and r['status'] == 'matched' for r in mapped['paths']['results'])
         assert {r['checked_name'] for r in mapped['resources']['results']} == {'carry-ci-volume-renamed', 'carry-ci-network-renamed'}
         self.shell(name, 'rm /carry/config; ln -s /carry/moved /carry/config')
         linked = json.loads(self.execute(name, args, expected=1))
         assert linked['paths']['summary']['target_unverified'] == 1
         assert self.get(name, 'carry.json') == bundle
         self.execute(name, ['test', '!', '-e', '/carry/target.json'])
+        print('PASS: streamed export, named bind directory and offline preview agree with mapped target checks', flush=True)
         print('PASS: unified check handles gaps, context, repairs, maps, strict exclusions and symlinks without target snapshots', flush=True)
 
 
@@ -182,8 +200,8 @@ def main():
                 assert bundle['kind'] == 'compose-carry.bundle' and bundle['version'] == 1
                 snapshot, resources = bundle['paths'], bundle['resources']
                 assert snapshot['version'] == 1 and snapshot['phase'] == 'source'
-                assert len(snapshot['entries']) == 3
-                assert {e['dependency']['path'] for e in snapshot['entries']} == {'/carry/data', '/carry/config', ''}
+                assert len(snapshot['entries']) == 4
+                assert {e['dependency']['path'] for e in snapshot['entries']} == {'/carry/data', '/carry/shared', '/carry/config', ''}
                 assert resources['kind'] == 'compose-carry.resources' and resources['version'] == 1
                 assert {(r['kind'], r['name']) for r in resources['resources']} == {('volume', 'carry-ci-volume'), ('network', 'carry-ci-network')}
                 servers.target(servers.start('cross-target'), json.dumps(bundle).encode())

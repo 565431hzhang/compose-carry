@@ -9,6 +9,7 @@ import (
 )
 
 const manifestUsage = `compose-carry resource-manifest --config compose.json --out resources.json
+Use --config - to read rendered Compose JSON from stdin (16 MiB maximum).
 Exports only referenced external volume/network names and service references, without Docker access.
 Names can still be sensitive. Exporting a manifest does not verify any resource.
 Exit: 0 exported (including an empty list); 2 input/output error.
@@ -33,7 +34,7 @@ func runResourceManifest(args []string, out, errOut io.Writer) int {
 	if flags.NArg() != 0 || config == "" || output == "" {
 		return fail("resource-manifest requires --config and --out")
 	}
-	data, err := carry.ReadInput(config)
+	data, err := readConfig(config)
 	if err != nil {
 		return fail(err.Error())
 	}

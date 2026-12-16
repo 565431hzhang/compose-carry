@@ -8,8 +8,21 @@ import (
 	"testing"
 )
 
+func TestEmptyMapOptions(t *testing.T) {
+	for _, args := range [][]string{
+		{"resources", "--config", "unused", "--docker-context", "default", "--resource-map="},
+		{"target", "--manifest", "unused", "--out", "unused", "--path-map="},
+		{"check", "--resource-map="}, {"inspect", "--path-map="},
+	} {
+		var out, stderr bytes.Buffer
+		if run(args, &out, &stderr) != 2 || !strings.Contains(stderr.String(), strings.TrimSuffix(args[len(args)-1], "=")+" requires a nonempty value") {
+			t.Fatal(args, stderr.String())
+		}
+	}
+}
+
 func TestBundleArguments(t *testing.T) {
-	for _, args := range [][]string{{"export", "--help"}, {"check", "--help"}} {
+	for _, args := range [][]string{{"export", "--help"}, {"check", "--help"}, {"inspect", "--help"}} {
 		var out, stderr bytes.Buffer
 		if run(args, &out, &stderr) != 0 || !strings.Contains(out.String(), "carry.json") {
 			t.Fatal(out.String(), stderr.String())

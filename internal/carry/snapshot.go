@@ -26,6 +26,11 @@ type Entry struct {
 	TargetPath *string      `json:"target_path,omitempty"`
 }
 
+// SourceOK reports whether the saved source observation supplies a usable baseline.
+func (e Entry) SourceOK() bool {
+	return e.Source.State == "observed" && e.Source.Type == e.Expected
+}
+
 func (e Entry) targetDependency() Dependency {
 	d := e.Dependency
 	if e.TargetPath != nil {
@@ -41,6 +46,10 @@ type Snapshot struct {
 }
 
 func expectedType(d Dependency, o Observation) string {
+	if d.Kind == "named_bind" {
+		// Docker's local volume driver mounts the device onto a directory.
+		return "directory"
+	}
 	if d.Kind == "config" || d.Kind == "secret" {
 		return "file"
 	}
@@ -82,6 +91,10 @@ func (s Snapshot) Validate() error {
 		}
 		seen[d.ID] = true
 		switch d.Kind {
+		case "named_bind":
+			if !validPath(d.Path) {
+				return invalid
+			}
 		case "bind", "config", "secret":
 			if d.Path == "" {
 				return invalid
@@ -135,9 +148,14 @@ func ReadInput(path string) ([]byte, error) {
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, errors.New("input must be a regular file")
 	}
-	data, err := io.ReadAll(io.LimitReader(f, MaxInputBytes+1))
+	return ReadLimited(f)
+}
+
+// ReadLimited applies the same byte limit to opened files and explicit stdin.
+func ReadLimited(in io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(in, MaxInputBytes+1))
 	if err != nil {
-		return nil, errors.New("cannot read input file")
+		return nil, errors.New("cannot read input")
 	}
 	if len(data) > MaxInputBytes {
 		return nil, errors.New("input exceeds 16 MiB limit")

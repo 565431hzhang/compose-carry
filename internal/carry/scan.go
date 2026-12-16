@@ -57,6 +57,13 @@ func Target(source Snapshot) (Snapshot, error) {
 	return TargetWithPaths(source, nil)
 }
 
+func mappedPath(d Dependency, paths map[string]string) string {
+	if mapped, ok := paths[d.Path]; ok {
+		return mapped
+	}
+	return d.Path
+}
+
 func TargetWithPaths(source Snapshot, paths map[string]string) (Snapshot, error) {
 	if runtime.GOOS != "linux" {
 		return Snapshot{}, errors.New("host scanning requires Linux; offline compare works on other platforms")
@@ -70,10 +77,7 @@ func TargetWithPaths(source Snapshot, paths map[string]string) (Snapshot, error)
 	}
 	for i, e := range source.Entries {
 		if paths != nil {
-			p := e.Dependency.Path
-			if mapped, ok := paths[p]; ok {
-				p = mapped
-			}
+			p := mappedPath(e.Dependency, paths)
 			e.TargetPath = &p
 		}
 		o := observe(e.targetDependency())
@@ -111,7 +115,7 @@ func SnapshotExitCode(s Snapshot) int {
 			continue
 		}
 		checked++
-		if e.Source.State != "observed" || e.Source.Type != e.Expected {
+		if !e.SourceOK() {
 			return 1
 		}
 		if e.Target != nil && (e.Target.State != "observed" || e.Target.Type != e.Expected) {

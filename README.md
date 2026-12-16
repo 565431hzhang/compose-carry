@@ -1,29 +1,22 @@
 # compose-carry
 
-**Check host-path gaps before moving a Docker Compose project.**
+**Find missing host paths, external volumes and networks before moving a Docker Compose project.**
 
 [中文说明](README.zh-CN.md)
 
-`compose-carry` compares the source host's bind mounts and file-backed configs/secrets with paths on the destination host. It answers a small question: **which listed paths are missing, have the wrong type, or could not be checked?**
-
-It is not a backup tool, a migration executor, a Compose linter, or a guarantee that your application will start. v0.7 is an early CLI: Linux host-path scanning, portable offline comparison, and an optional Docker CLI-based external resource check. Docker Compose exports your configuration; `resources` and the external-resource section of `check` require Docker CLI access to a daemon.
+Export a small `carry.json` on the source host. On the destination, see which service needs each missing directory, file, external volume or network. Checks cover path existence and type, and external resource names in the selected Docker context. Keep using your usual tools to move and validate data.
 
 ## Quick start: one bundle, two commands (Linux)
 
-Requires v0.6 or a current source build; an older published binary does not include `export/check`. First prepare the effective Compose JSON **on the source host**, using your deployment's file/environment/profile options:
+**Source host** — run with the same Compose files, environment and profiles as your deployment. With v0.8 or later, pipe the rendered JSON directly into the exporter:
 
 ```sh
-umask 077
-docker compose config --format json > compose.json
+docker compose config --format json | ./compose-carry export --config -
 ```
 
-**Source host — export:**
+No intermediate `compose.json` is needed. `--config -` reads up to 16 MiB of UTF-8 JSON from stdin in `export`, `source`, `resource-manifest` and `resources`. In Bash scripts, enable `set -o pipefail` and check the pipeline result so a Compose error is visible. If you already have a private rendered file, `./compose-carry export --config compose.json` still works.
 
-```sh
-./compose-carry export --config compose.json
-```
-
-This creates `carry.json` containing a source path snapshot and minimal external-resource manifest. Keep `compose.json` private on the source; transfer only `carry.json` and the appropriate binary yourself. Export does not query Docker, copy dependency file contents or perform migration. Successful export returns `0` even with source problems; its summary names unverified/excluded entries. Existing output is never overwritten; use `--out another.json` for another run.
+Transfer only `carry.json` using your usual secure channel. It contains source metadata and referenced external resource names, not the rendered configuration or dependency contents. Export exits `0` when written, including when the source has gaps. To keep the previous bundle, choose another filename with `--out another.json`.
 
 **Destination host — check:**
 
@@ -31,7 +24,7 @@ This creates `carry.json` containing a source path snapshot and minimal external
 ./compose-carry check --docker-context default
 ```
 
-Run on the destination Linux host in the filesystem namespace containing its mounts. Use the intended Docker context rather than blindly copying `default`: a remote context is not necessarily this path-scanning host. If there are no external resources, just `./compose-carry check` suffices. With resources but no context, paths are still checked, resources stay `unverified/context_required`, and the command returns `1` without calling Docker.
+Run on the destination Linux host in the filesystem namespace containing its mounts. Replace `default` with the Docker context for that host. For paths alone, run `./compose-carry check`. Without a context, the command still checks paths and marks external resources `unverified` with exit `1`. Unresolved names get `unresolved_name`, other resources get `context_required`.
 
 One report covers both sections; successful rows are hidden by default. No target snapshot file or separate compare step is needed. Use `--all` for all rows, `--format json` for automation, and `--bundle another.json` for another input. Existing `--path-map` and `--resource-map` files work when destination locations/names differ.
 
@@ -39,22 +32,53 @@ Check returns `0` only with at least one in-scope path/resource and all scoped c
 
 The bundle is a strict versioned JSON file, capped at **16 MiB total**, with private `0600` output on Linux. Names/paths may still be sensitive; validation is not authentication or proof of completeness. `check` never modifies the bundle. JSON has one top-level `exit_code`, full per-section summaries and explicit `only_problems`/`fail_on_excluded` flags; filtered results are arrays, not complete inventories. The two sections may overlap, so do not add their counts as unique dependencies.
 
-Both new commands require Linux. Existing commands below remain available for advanced workflows and cross-platform offline comparison. No SSH, deployment, automatic transfer or repair is performed.
+## Preview the bundle offline (optional, all platforms)
+
+Use `inspect` before sharing a bundle or applying a map. It reads only the bundle and supplied map files. It lists saved source observations and the paths and external names that `check` would use, without accessing the listed paths or Docker.
+
+```sh
+./compose-carry inspect
+./compose-carry inspect --bundle carry.json --path-map paths.json --resource-map names.json --format json
+```
+
+The maps are optional and the same validation applies as for `check`. Paths show `source_ok`, `source_unverified` or `excluded`. External names show `planned` or `unresolved_name`. Review `source_unverified` on the source host, fix the path or configuration, then export again. `inspect` returns `0` when it renders a valid preview, even with gaps or no entries, and `2` on input/output errors. JSON (`compose-carry.inspect` v1) contains no target observations or migration verdict.
+
+## Local named bind mounts (Linux)
+
+A named volume can point to a host directory. For this [Docker Compose pattern](https://docs.docker.com/reference/compose-file/volumes/#driver_opts), `export` and `source` now include `/srv/app-data` as `named_bind` instead of excluding it:
+
+```yaml
+services:
+  app:
+    image: busybox
+    volumes: ["data:/data"]
+volumes:
+  data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /srv/app-data
+```
+
+The driver must be `local` or omitted (Docker's default), `type` must be `none`, and `o` must include the exact comma-separated token `bind` or `rbind` (e.g. `bind,ro`). A recognized bind requires a canonical absolute Linux `device` in the rendered JSON; a missing or invalid device stops export with `2`. A file at this path is **not** a directory: it gives `source_unverified` on the source or `type_mismatch` on the target. Use `--path-map` for a move, not `--resource-map`.
+
+This checks the declared directory, not an existing Docker volume's live mount options or contents. Use v0.8+ on both hosts. Older readers reject `named_bind` in bundles and snapshots. Existing v1/v2 snapshots and v1 bundles still load. Re-export on the source host to include directories omitted by earlier versions.
 
 ## Install a packaged binary
 
-Binary packages are published only after a release draft is reviewed. If the [Releases page](https://github.com/565431hzhang/compose-carry/releases) has no published assets, use the source build below; GitHub's automatic source archives are not binary packages.
+Download the package for your platform and `SHA256SUMS` from the same [release](https://github.com/565431hzhang/compose-carry/releases/latest). Use v0.8 or newer for `inspect`, `--config -` and local named binds.
 
 | Host | Package suffix | Support |
 | --- | --- | --- |
 | Linux x86-64 | `linux_amd64.tar.gz` | All commands |
 | Linux ARM64 | `linux_arm64.tar.gz` | All commands; current source and packages tested on native ARM64 CI |
-| Windows x86-64 | `windows_amd64.zip` | Compare, resource-manifest, resources; no path scan |
-| Windows ARM64 | `windows_arm64.zip` | Compare, resource-manifest, resources; no path scan |
-| macOS Intel | `darwin_amd64.tar.gz` | Compare, resource-manifest, resources; no path scan |
-| macOS Apple Silicon | `darwin_arm64.tar.gz` | Compare, resource-manifest, resources; no path scan |
+| Windows x86-64 | `windows_amd64.zip` | `inspect`, `compare`, `resource-manifest`, `resources` |
+| Windows ARM64 | `windows_arm64.zip` | `inspect`, `compare`, `resource-manifest`, `resources` |
+| macOS Intel | `darwin_amd64.tar.gz` | `inspect`, `compare`, `resource-manifest`, `resources` |
+| macOS Apple Silicon | `darwin_arm64.tar.gz` | `inspect`, `compare`, `resource-manifest`, `resources` |
 
-The additional macOS and Windows ARM64 packages require v0.7.0 or a current source build; older releases retain their original asset set. Native validation checks `GOOS/GOARCH` and executes the corresponding package, not an emulated executable. Docker queries require a configured Docker CLI/context; desktop CI uses injected query tests, not a real Docker Desktop daemon.
+Native validation checks `GOOS/GOARCH` and executes the corresponding package, not an emulated executable. Docker queries require a configured Docker CLI/context; desktop CI uses injected query tests, not a real Docker Desktop daemon.
 
 Docker Desktop generally runs its Linux daemon in a VM. Paths on macOS or Windows do not prove that the daemon sees the same filesystem. `source`, `target`, `export`, and `check` remain Linux-only; run them in the daemon's corresponding Linux filesystem namespace.
 
@@ -115,7 +139,7 @@ For a Linux host from another platform:
 GOOS=linux GOARCH=amd64 go build -o compose-carry ./cmd/compose-carry
 ```
 
-Use `GOARCH=arm64` for a Linux ARM64 host. Run the scanner directly on the Docker daemon's host, in the filesystem namespace containing its mounts, not in an ordinary container or on a client pointing at a remote daemon. Scanning on Windows/macOS is rejected; offline `compare` works there. `resources` requires a working Docker CLI/context rather than local Linux path access.
+Use `GOARCH=arm64` for a Linux ARM64 host. Run the scanner directly on the Docker daemon's host, in the filesystem namespace containing its mounts, not in an ordinary container or on a client pointing at a remote daemon. Windows and macOS can run `inspect` and `compare` offline. Host scanning requires Linux. `resources` requires a working Docker CLI/context rather than local Linux path access.
 
 ## Advanced: separate path snapshots and comparison
 
@@ -171,7 +195,7 @@ Every comparison includes a full `summary` with six counts: `matched`, `target_m
 
 `--only-problems` hides only matched result rows, retaining exclusions. It never changes the full summary, counts or exit decision. JSON explicitly includes `only_problems` and `fail_on_excluded`; a filtered empty `results` is `[]`, not a claim that nothing was checked. Text shows the full summary before rows and the number shown.
 
-`--fail-on-excluded` returns `1` when any **recorded** excluded entry exists, even when all in-scope paths match. Default behavior remains unchanged. These comparison options do not change source/target behavior or snapshot formats v1/v2; unified `check` uses `--all` for display and also supports `--fail-on-excluded`. Networks and other uninventoried resources remain unchecked even with this option: this is not a complete migration gate.
+`--fail-on-excluded` returns `1` for any **recorded** path exclusion, even when all in-scope paths match. This option works with `compare` and `check`. `compare` only reads path snapshots. To check external networks and volumes too, run `check` with a Docker context.
 
 For successfully written JSON, `exit_code` equals the process exit code. An output failure returns `2`; any partial report must be discarded.
 
@@ -248,11 +272,11 @@ Create a private `names.json`; categories may be omitted:
 
 Maps also work with `--config`. Keys match the complete original name in their category, not a Compose logical key or prefix. Unmapped resources retain their original names. Unknown sources, duplicate keys, empty/non-string names, unresolved variables/control characters and many-to-one target-name collisions (including unmapped resources) fail before any Docker query. Volume and network names are separate namespaces. Network target references still support full IDs and unique ID prefixes; different references resolving to the same Docker object are not detected as name collisions, and presence is not identity verification.
 
-Reports preserve `name` and `references`, adding `checked_name` for the actual query target. No resource is renamed or created, Compose is not rewritten, and source identity, volume content and network equivalence are not verified. Existing path snapshots v1/v2 and their commands are unchanged. No-map `resources --config` retains its prior status/exit behavior with the additional `checked_name` field.
+Reports preserve `name` and `references`, adding `checked_name` for the actual query target. No resource is renamed or created, Compose is not rewritten, and source identity, volume content and network equivalence are not verified.
 
 ### Resource diagnostics
 
-Failures remain `unverified` with exit `1`; JSON and text include a fixed `hint` without raw stderr, partial stdout or exception details. In v0.4.1, query reasons distinguish:
+Failures remain `unverified` with exit `1`; JSON and text include a fixed `hint` without raw stderr, partial stdout or exception details. Use the reason code to decide what to check next.
 
 | Reason | Next step |
 | --- | --- |
@@ -266,19 +290,21 @@ Failures remain `unverified` with exit `1`; JSON and text include a fixed `hint`
 | `invalid_inventory` | Check Docker CLI compatibility and projected list output. |
 | `ambiguous_reference` | Use an unambiguous full ID/name and regenerate Compose JSON. |
 | `unresolved_name` | Resolve Compose variables and inspect the name. |
+| `context_required` | Pass `--docker-context NAME` to `check` to query external resources. |
 
-`not_found` still means missing from a valid inventory and now suggests checking the name/context. `found` has no hint. `command_failed` does not prove the daemon is offline or access is denied: those require examining Docker's own diagnostics locally. Existing statuses/exit codes and path snapshot formats are unchanged. Consumers should accept unknown future reason codes instead of treating them as success.
+`not_found` still means missing from a valid inventory and now suggests checking the name/context. `found` has no hint. `command_failed` does not prove the daemon is offline or access is denied: those require examining Docker's own diagnostics locally. Consumers should accept unknown future reason codes instead of treating them as success.
 
 ## What the path workflow checks
 
-- Long-form bind mounts from rendered Compose JSON; their expected type comes from the source host's metadata, not the path's extension.
+- Direct bind mounts from rendered Compose JSON; their expected type comes from the source host's metadata, not the path's extension.
+- Referenced, non-external local named binds (`named_bind`); the device must be a directory.
 - Only service-referenced, file-backed `configs` and `secrets`; these must be regular files.
 - The exact absolute source path, or its explicit mapped destination path. File/ancestor symlinks are not followed; special files, unreadable metadata, missing source paths and non-canonical/unresolved paths remain unverified.
 - Snapshot version, exact field names, dependency IDs, duplicate entries, legal states, complete dependency sets and preserved source evidence. Mismatched snapshots fail rather than silently comparing their intersection.
 
-Named volumes, non-bind mounts, external/environment/inline config and secret sources are recorded as excluded entries. Networks and other Compose features are outside the scope and are not inventoried. Excluded entries are never counted as verified. An exit code of zero applies only to in-scope paths; by default, exclusions do not independently make it nonzero when in-scope paths match.
+The path section excludes ordinary named volumes, anonymous volumes, external volumes, NFS/CIFS and other plugins, other mount types and non-file configs/secrets. Referenced external volumes and networks are checked separately by `check` and `resources`. Exclusions never count as verified. Use `--fail-on-excluded` with `check` or `compare` to fail on recorded exclusions.
 
-Paths containing `$` or backslashes are conservatively unverified even if those characters are literal. Relative paths and paths needing normalization are also unverified. This is not a full Compose schema validator; give it the effective JSON produced by Compose, not raw YAML or hand-authored shorthand.
+Relative paths, paths needing normalization and paths containing `$` or backslashes are unverified for direct binds and file configs/secrets. For `named_bind` these invalid devices stop export. This is not a full Compose schema validator; give it the effective JSON produced by Compose, not raw YAML or hand-authored shorthand.
 
 ## Path workflow exit codes
 
@@ -296,7 +322,7 @@ A scan that exits `1` still writes a valid snapshot; use it for diagnosis and co
 - Reads of the explicitly supplied Compose JSON and snapshot files are necessary. Inputs and generated snapshots are limited to 16 MiB; an oversized snapshot is rejected before creating an output file. Outputs use mode `0600` on Linux; stdout reports and redirected JSON inherit your shell's permissions.
 - Service names, references and absolute paths can still reveal sensitive metadata. Do not publish real snapshots. There is no general-purpose redaction or signing mechanism.
 - A snapshot is a point-in-time observation, not proof of identity, freshness or authenticity. IDs detect inconsistent metadata, not maliciously coordinated edits. Two snapshots with identical dependencies and source observations are compatible regardless of which hosts produced them; choose the right files.
-- Metadata visibility is not container access. Ownership, UID/GID, ACLs, SELinux, mount flags, file contents, named-volume contents, networks, available images, database consistency and application readiness are **not validated**.
+- Metadata visibility is not container access. Ownership, UID/GID, ACLs, SELinux, mount flags, file contents, named-volume contents, network settings and connectivity, available images, database consistency and application readiness are **not validated**.
 - Inspect untrusted manifests before running them, avoid unnecessary root privileges, and keep inputs/output directories under your control. Paths on unavailable network filesystems can stall kernel filesystem operations; no scan timeout is promised.
 
 ## Development
@@ -312,7 +338,7 @@ Linux tests exercise ancestor symlinks, FIFOs, missing/type-mismatched paths, no
 COMPOSE_CARRY_TEST_COMPOSE=1 go test ./cmd/compose-carry -run TestComposeExport -v
 ```
 
-That test invokes `docker compose config`, not `up`, and pulls no images. The native Linux CI jobs run race, Compose export, Docker resource and package smoke tests on both AMD64 and ARM64. Windows and macOS tests cover offline comparison, resource-manifest export, injected Docker queries and explicit scan rejection.
+That test invokes `docker compose config`, not `up`, and pulls no images. The native Linux CI jobs run race, Compose export, Docker resource and package smoke tests on both AMD64 and ARM64. Windows and macOS tests cover offline `inspect` and `compare`, piped configuration, resource-manifest export, injected Docker queries and explicit scan rejection.
 
 To explicitly test against a disposable Docker daemon, the integration test creates uniquely named empty volumes and internal networks, removes them by recorded name/ID, and verifies cleanup. It never starts containers:
 
@@ -326,7 +352,7 @@ The resource integration test is opt-in locally and explicitly enabled on dispos
 
 Two source jobs run concurrently on standard `ubuntu-24.04` and `ubuntu-24.04-arm`. Each runs two independent privileged DinD containers: source and destination. The scanner executes inside the corresponding filesystem namespace as UID 1000 with zero effective capabilities; only daemon setup is privileged. Tests cover missing/type-mismatched paths, repairs, mapping, symlinks, permission denial and independent external resources. No host Docker socket is mounted and no daemon TCP port is published.
 
-Two destination jobs then run concurrently, checking an actual AMD64-generated export bundle on native ARM64 and the reverse. Each bundle includes the source path snapshot and minimal resource manifest; tests cover missing resources, context-required diagnostics, repairs, both maps and strict exclusions without copying the source Compose configuration or writing a target snapshot. Only a small synthetic bundle, bounded with its envelope to 16 KiB after base64 encoding, crosses jobs through outputs; missing/mismatched outputs fail the test. No QEMU or external relay is used. These are container-isolated environments, not two physical servers.
+Two destination jobs then run concurrently, checking an actual AMD64-generated export bundle on native ARM64 and the reverse. The source pipes the rendered configuration into `export`. The destination tests missing resources, a missing named bind directory, a file in its place, repairs, context diagnostics and strict exclusions. With both maps applied, the test compares every path and resource name in `inspect` with the actual `check`. It transfers no source configuration and writes no target snapshot. Only a small synthetic bundle, bounded with its envelope to 16 KiB after base64 encoding, crosses jobs through outputs; missing/mismatched outputs fail the test. No QEMU or external relay is used. These are container-isolated environments, not two physical servers.
 
 All jobs require a public repository and use standard runners. All test jobs stop after 25 minutes. Desktop jobs use standard `windows-2022`, `windows-11-arm`, `macos-15-intel` and `macos-15`, with explicit native OS/architecture assertions. Setup caches are disabled; no Actions artifacts or persistent build caches are uploaded. Packages exist only temporarily on the runner and are removed after tests. DinD containers and their anonymous volumes are removed on normal/failure exits with an always-run fallback; GitHub disposes of the runner after hard cancellation. Explicit tag-triggered Release attachments are separate from test artifacts. Free execution relies on GitHub's public-repository standard-runner policy; these safeguards do not control other account workflows or charges.
 

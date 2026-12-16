@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 const ResourceScope = "Only service-referenced external volumes/networks in the selected Docker context; existence, not contents, drivers, connectivity, host paths, or application readiness."
@@ -106,6 +107,16 @@ func ParseResources(data []byte) ([]Resource, error) {
 	return resources, nil
 }
 
+func isExternal(def map[string]json.RawMessage) (bool, error) {
+	var external bool
+	if flag, exists := def["external"]; exists {
+		if bytes.Equal(bytes.TrimSpace(flag), []byte("null")) || json.Unmarshal(flag, &external) != nil {
+			return false, errors.New("invalid external flag")
+		}
+	}
+	return external, nil
+}
+
 // An empty name means the definition is managed by Compose, not external.
 func externalResourceName(raw json.RawMessage, key string) (string, error) {
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
@@ -115,14 +126,9 @@ func externalResourceName(raw json.RawMessage, key string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var external bool
-	if flag, exists := def["external"]; exists {
-		if bytes.Equal(bytes.TrimSpace(flag), []byte("null")) || json.Unmarshal(flag, &external) != nil {
-			return "", errors.New("invalid external flag")
-		}
-	}
-	if !external {
-		return "", nil
+	external, err := isExternal(def)
+	if err != nil || !external {
+		return "", err
 	}
 	if _, exists := def["name"]; exists {
 		return text(def, "name", true)
@@ -297,7 +303,7 @@ type resourceInventory struct {
 
 func parseInventory(kind string, data []byte) (resourceInventory, error) {
 	invalid := errors.New("invalid inventory")
-	if len(data) > MaxInputBytes {
+	if len(data) > MaxInputBytes || !utf8.Valid(data) {
 		return resourceInventory{}, invalid
 	}
 	inv := resourceInventory{names: make(map[string]int)}
@@ -350,7 +356,8 @@ func (inv resourceInventory) matches(name string) int {
 	return count
 }
 
-func unresolvedName(name string) bool {
+// UnresolvedName reports whether a resource name must be resolved before querying Docker.
+func UnresolvedName(name string) bool {
 	return name == "" || strings.Contains(name, "$") || strings.IndexFunc(name, unicode.IsControl) >= 0
 }
 
@@ -372,7 +379,7 @@ func checkResources(resources []Resource, dockerContext string, mapping Resource
 	for _, kind := range []string{"volume", "network"} {
 		needed := false
 		for _, r := range resources {
-			if r.Kind == kind && !unresolvedName(r.Name) {
+			if r.Kind == kind && !UnresolvedName(r.Name) {
 				needed = true
 			}
 		}
@@ -396,7 +403,7 @@ func checkResources(resources []Resource, dockerContext string, mapping Resource
 		switch {
 		case r.Kind != "volume" && r.Kind != "network":
 			result.Reason = "unsupported_kind"
-		case unresolvedName(r.Name):
+		case UnresolvedName(r.Name):
 			result.Reason = "unresolved_name"
 		case result.Reason != "":
 		default:

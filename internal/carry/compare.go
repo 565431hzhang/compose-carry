@@ -5,7 +5,7 @@ import (
 	"sort"
 )
 
-const Scope = "Only listed bind mounts and file configs/secrets: existence and type, not content, permissions, named volumes, networks, or application readiness."
+const Scope = "Host paths for direct binds, local named binds and file configs/secrets: existence and type only. Contents, permissions and application readiness are not verified."
 
 type Result struct {
 	Dependency Dependency  `json:"dependency"`
@@ -59,7 +59,7 @@ func Compare(source, target Snapshot) (Report, error) {
 		case s.Dependency.Kind == "excluded":
 			result.Status = "excluded"
 			report.Excluded++
-		case s.Source.State != "observed" || s.Source.Type != s.Expected:
+		case !s.SourceOK():
 			result.Status = "source_unverified"
 		case t.Target.State == "missing":
 			result.Status = "target_missing"

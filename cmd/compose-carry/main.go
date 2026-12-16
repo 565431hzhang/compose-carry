@@ -6,17 +6,19 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 
 	"github.com/565431hzhang/compose-carry/internal/buildinfo"
 	"github.com/565431hzhang/compose-carry/internal/carry"
 )
 
-const usage = `compose-carry ` + buildinfo.Version + ` — read-only host-path checks before a Compose move
+const usage = `compose-carry ` + buildinfo.Version + ` — check host paths, external volumes and networks before a Compose move
 
-Recommended (Linux; prepare Compose JSON first):
-  compose-carry export --config compose.json
+Recommended (Linux):
+  docker compose config --format json | compose-carry export --config -
+  compose-carry inspect [--bundle carry.json] [--path-map paths.json] [--resource-map names.json] [--format text|json]
   compose-carry check [--docker-context NAME] [--all]
-  Transfer the default carry.json between hosts yourself.
+  Transfer carry.json between hosts. Optional inspect works offline on all platforms.
 
 Advanced commands:
   compose-carry source --config compose.json --out source.json
@@ -34,9 +36,22 @@ Compare options: --only-problems hides matched entries, not exclusions.
 
 Run source on the source Linux host and target on the target Linux host.
 Export config with: docker compose config --format json
+All --config commands accept - for JSON on stdin (16 MiB maximum).
 Output files must not exist. Treat snapshots as sensitive metadata.
-Exit codes: 0 scoped checks match; 1 gaps/unverified/no checks/policy failure; 2 input/runtime error.
+Exit codes: 0 scoped checks pass or export/preview succeeds; 1 gaps/unverified/no checks/policy failure; 2 input/runtime error.
 `
+
+// An omitted option can have a default. An explicitly empty path or context
+// must not silently disable a check or change which destination it uses.
+func emptyOption(flags *flag.FlagSet) string {
+	var name string
+	flags.Visit(func(f *flag.Flag) {
+		if f.Value.String() == "" && name == "" {
+			name = f.Name
+		}
+	})
+	return name
+}
 
 type compareOutput struct {
 	carry.Report
@@ -78,7 +93,7 @@ func run(args []string, out, errOut io.Writer) int {
 		}
 		return 0
 	}
-	if args[0] == "export" || args[0] == "check" {
+	if args[0] == "export" || args[0] == "check" || args[0] == "inspect" {
 		return runBundle(args[0], args[1:], out, errOut, queryDocker)
 	}
 	if args[0] == "resource-manifest" {
@@ -117,6 +132,9 @@ func run(args []string, out, errOut io.Writer) int {
 	}
 	if flags.NArg() != 0 {
 		return fail(fmt.Errorf("unexpected positional arguments"))
+	}
+	if name := emptyOption(flags); name != "" {
+		return fail(fmt.Errorf("--%s requires a nonempty value", name))
 	}
 	readSnapshot := func(path string) (carry.Snapshot, error) {
 		data, err := carry.ReadInput(path)
@@ -186,8 +204,11 @@ func run(args []string, out, errOut io.Writer) int {
 	var snapshot carry.Snapshot
 	var err error
 	if args[0] == "source" {
+		if runtime.GOOS != "linux" {
+			return fail(fmt.Errorf("host scanning requires Linux; use inspect or compare for offline review"))
+		}
 		var data []byte
-		data, err = carry.ReadInput(config)
+		data, err = readConfig(config)
 		if err == nil {
 			var deps []carry.Dependency
 			deps, err = carry.ParseCompose(data)
