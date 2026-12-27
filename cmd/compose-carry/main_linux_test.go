@@ -120,6 +120,89 @@ networks:
 	}
 }
 
+func TestComposeExportServiceFiles(t *testing.T) {
+	if os.Getenv("COMPOSE_CARRY_TEST_COMPOSE") != "1" {
+		t.Skip("set COMPOSE_CARRY_TEST_COMPOSE=1 with Docker Compose installed")
+	}
+	root := t.TempDir()
+	input := filepath.Join(root, "compose.yaml")
+	for file, body := range map[string]string{
+		"compose.yaml": `name: carry-service-files
+services:
+  app:
+    image: busybox:latest
+    env_file:
+      - ./app.env
+      - path: ./local.env
+        required: false
+    label_file: ./app.labels
+    environment:
+      INLINE: private-inline
+`,
+		"app.env":    "CARRY_FROM_FILE=private-from-file\n",
+		"app.labels": "com.example.private=private-label\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, file), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	render := func(extra ...string) []byte {
+		t.Helper()
+		args := append([]string{"compose", "-f", input, "config", "--format", "json"}, extra...)
+		out, err := exec.Command("docker", args...).Output()
+		if err != nil {
+			t.Fatal("docker compose config failed:", err)
+		}
+		return out
+	}
+	flat := render()
+	flatDeps, err := carry.ParseCompose(flat)
+	if err != nil || len(flatDeps) != 1 || flatDeps[0].Kind != "label_file" || !strings.Contains(string(flat), "private-from-file") {
+		t.Fatal("expected Compose to expand env_file values and omit their paths in default output", err, flatDeps)
+	}
+	preserved := render("--no-env-resolution")
+	if strings.Contains(string(preserved), "private-from-file") {
+		t.Fatal("Compose resolved env_file despite --no-env-resolution; use a newer plugin")
+	}
+	b, err := carry.ExportBundle(preserved)
+	if err != nil || len(b.Paths.Entries) != 3 || carry.SnapshotExitCode(b.Paths) != 0 {
+		t.Fatal("missing service env_file or label_file declarations or bad source evidence", err)
+	}
+	view, err := carry.InspectBundle(b, map[string]string{filepath.Join(root, "local.env"): "/other/local.env"}, nil)
+	if err != nil || view.Summary != (carry.InspectionSummary{SourceOK: 2, OptionalAbsent: 1}) {
+		t.Fatal(view, err)
+	}
+	for _, p := range view.Paths {
+		switch p.Status {
+		case "source_ok":
+			if p.Dependency.Kind == "env_file" {
+				if p.Dependency.Path != filepath.Join(root, "app.env") || p.Expected != "file" {
+					t.Fatal(p)
+				}
+			} else if p.Dependency.Kind != "label_file" || p.Dependency.Path != filepath.Join(root, "app.labels") || p.Expected != "file" {
+				t.Fatal(p)
+			}
+		case "optional_absent":
+			if p.Dependency.Kind != "optional_env_file" || p.TargetPath != "/other/local.env" || p.Expected != "absent" || p.Source.State != "missing" {
+				t.Fatal(p)
+			}
+		default:
+			t.Fatal(p)
+		}
+	}
+	encoded, err := json.Marshal(b)
+	if err != nil || strings.Contains(string(encoded), "private-") || strings.Contains(string(encoded), "INLINE") {
+		t.Fatal("bundle retained environment data", err)
+	}
+	if err := os.Remove(filepath.Join(root, "app.env")); err != nil {
+		t.Fatal(err)
+	}
+	missing, err := carry.ExportBundle(render("--no-env-resolution"))
+	if err != nil || carry.SnapshotExitCode(missing.Paths) != 1 {
+		t.Fatal("missing required file must be reported", err)
+	}
+}
+
 func TestBinaryEndToEnd(t *testing.T) {
 	root := t.TempDir()
 	binary := filepath.Join(root, "compose-carry")

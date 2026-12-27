@@ -8,11 +8,13 @@
 
 ## 快速上手：一个检查包，两个命令（Linux）
 
-**源机**：使用与实际部署一致的 Compose 文件、环境和 profile 参数。v0.8 起可直接用管道导出：
+**源机**：使用与实际部署一致的 Compose 文件、环境和 profile 参数：
 
 ```sh
-docker compose config --format json | ./compose-carry export --config -
+docker compose config --no-env-resolution --format json | ./compose-carry export --config -
 ```
+
+**核对导出摘要中的 `env_file` 和 `label_file` 引用数。** Compose 默认渲染时可能只保留变量或标签的值。支持 `--no-env-resolution` 的版本可保留服务环境文件路径。若引用数少于预期，请升级 Compose 并重新导出。详见[服务环境文件与标签文件](#服务环境文件与标签文件)。
 
 省去可能含密码的中间文件 `compose.json`。`export`、`source`、`resource-manifest`、`resources` 都支持 `--config -`，从标准输入接收最多 16 MiB 的 UTF-8 JSON。Bash 脚本建议开启 `set -o pipefail` 并检查管道退出码，以便发现上游 Compose 命令失败。已有渲染文件时仍可用 `./compose-carry export --config compose.json`。
 
@@ -41,7 +43,21 @@ check 只有在至少存在一项范围内依赖且全部通过时返回 `0`；�
 ./compose-carry inspect --bundle carry.json --path-map paths.json --resource-map names.json --format json
 ```
 
-两份映射均可省略，校验规则和 `check` 相同。路径状态为 `source_ok`、`source_unverified` 或 `excluded`；外部资源为 `planned` 或 `unresolved_name`。遇到 `source_unverified` 时，先在源机排查路径或配置，再重新导出。`inspect` 能生成预览就返回 `0`，包括存在缺口或空包的情况；输入输出错误返回 `2`。JSON（`compose-carry.inspect` v1）只展示计划和源端证据，目标机结果由 `check` 给出。
+两份映射均可省略，校验规则和 `check` 相同。路径状态为 `source_ok`、`source_unverified`、`optional_absent` 或 `excluded`；外部资源为 `planned` 或 `unresolved_name`。遇到 `source_unverified` 时，先在源机排查路径或配置，再重新导出。`inspect` 能生成预览就返回 `0`，包括存在缺口或空包的情况；输入输出错误返回 `2`。JSON（`compose-carry.inspect` v1）只展示计划和源端证据，目标机结果由 `check` 给出。
+
+## 服务环境文件与标签文件
+
+Compose 通常会把 `env_file` 的值合并进 `environment`，并可能丢掉文件路径。请按快速上手示例加上 `--no-env-resolution`。渲染后的 JSON 仍应保密：Compose 自身可能读取文件并输出敏感值。`compose-carry` 只扫描路径元数据，不把文件正文、环境变量值或标签值写进检查包。
+
+| 服务声明 | 源机状态 | 目标机要求 |
+| --- | --- | --- |
+| `env_file`（默认必需）或 `label_file` | 普通文件 | 必须是普通文件 |
+| `env_file` 且 `required: false` | 普通文件 | 必须是普通文件 |
+| `env_file` 且 `required: false` | 确认缺失（`inspect` 显示 `optional_absent`） | 也须缺失；多出文件或目录时报告 `target_unexpected`，退出码为 `1` |
+
+例如，目标机多出一个 `local.env` 就可能改变服务环境。源机确认缺少这个可选文件时，检查包记录 `expected: "absent"`。符号链接、元数据访问受限或路径未解析都不能证明文件缺失。目标路径不同时可使用 `--path-map`。
+
+`export` 按引用次数统计，不按唯一路径去重。`env_file` 总数包括可选项，其中缺失的数量为 `optional_absent`。只能核对渲染 JSON 保留的声明，不从项目 `.env`、命令行 `--env-file`、内联 `environment` 或 `labels` 推测服务文件。请在两端使用 v0.9 或更新版本并重新导出：旧包仍可读取，但无法恢复遗漏的引用；v0.8 会拒绝新依赖类型。
 
 ## 本地目录型命名卷（Linux）
 
@@ -67,7 +83,7 @@ volumes:
 
 ## 安装发行包
 
-从同一份 [Release](https://github.com/565431hzhang/compose-carry/releases/latest) 下载对应平台的安装包和 `SHA256SUMS`。`inspect`、`--config -` 和本地目录型命名卷检查需要 v0.8 或更新版本。
+从同一份 [Release](https://github.com/565431hzhang/compose-carry/releases/latest) 下载对应平台的安装包和 `SHA256SUMS`。服务 `env_file`/`label_file` 检查需要 v0.9 或更新版本；`inspect`、`--config -` 和本地目录型命名卷检查使用 v0.8 或更新版本即可。
 
 | 系统 | 包名后缀 | 支持范围 |
 | --- | --- | --- |
@@ -149,7 +165,7 @@ ARM64 主机改用 `GOARCH=arm64`。扫描必须直接在 Docker daemon 所在�
 
 ```sh
 umask 077
-docker compose config --format json > compose.json
+docker compose config --no-env-resolution --format json > compose.json
 ./compose-carry source --config compose.json --out source.json
 ```
 
@@ -176,14 +192,15 @@ docker compose config --format json > compose.json
 
 | 状态 | 含义 |
 | --- | --- |
-| `matched` | 路径存在且文件/目录类型符合源机要求，内容与权限未验证 |
-| `target_missing` | 目标路径缺失 |
+| `matched` | 文件或目录类型符合预期，或可选环境文件两端均缺失；不验证内容和权限 |
+| `target_missing` | 源机存在的路径在目标机缺失 |
+| `target_unexpected` | 源机缺失的可选环境文件在目标机对应位置出现文件或目录 |
 | `type_mismatch` | 目标路径或其祖先类型不符 |
 | `source_unverified` | 源机无法建立有效基准，目标机存在也不能算通过 |
 | `target_unverified` | 目标机存在符号链接、权限限制或其他无法确定的情况 |
 | `excluded` | 不在本版核对范围，不计为已验证 |
 
-JSON 报告包含核对范围、范围内条目数、排除条目数、退出码以及每项的预期类型和两端观察结果。
+JSON 报告包含核对范围、范围内条目数、排除条目数、退出码以及每项的预期状态和两端观察结果。
 
 ## 聚焦问题与排除项策略
 
@@ -192,7 +209,7 @@ JSON 报告包含核对范围、范围内条目数、排除条目数、退出码
 ./compose-carry compare --source source.json --target target.json --only-problems --fail-on-excluded --format json
 ```
 
-报告新增全量 `summary`，固定包含 matched、target_missing、type_mismatch、source_unverified、target_unverified、excluded 六类计数，零值也保留。按依赖条目计数，不按唯一路径去重；`checked` 是范围内条目数，不是成功数。
+报告保留全量 `summary` 的六个基础计数：matched、target_missing、type_mismatch、source_unverified、target_unverified、excluded，零值也保留。源机缺失的可选环境文件在目标机出现时另加 `target_unexpected`。按依赖条目计数，不按唯一路径去重；`checked` 是范围内条目数，不是成功数。
 
 `--only-problems` 只隐藏 matched 行，排除项仍显示；全量汇总、计数和退出判定不受过滤影响。JSON 显式包含 `only_problems`、`fail_on_excluded`，过滤后的空 `results` 是 `[]`，不代表没有执行检查。文本先显示全量汇总，再列条目并说明显示数量。
 
@@ -300,12 +317,13 @@ JSON 成功写出时，`exit_code` 与进程退出码一致；输出故障仍返
 - 直接绑定挂载（`bind`）：预期文件或目录类型来自源机实际元数据，不靠后缀猜测。
 - 服务实际引用、非外部的本地目录型命名卷（`named_bind`）：要求 `device` 指向目录。
 - 服务实际引用的文件型 configs/secrets，要求普通文件；不检查未引用定义。
-- 路径本身及任意祖先含符号链接时均不跟随。特殊文件、元数据访问受限、源路径缺失、相对或未解析路径均不能标为通过。
+- Compose 保留的服务 `env_file`、`label_file` 声明。源机缺失的可选环境文件在目标机也须缺失。
+- 路径本身及任意祖先含符号链接时均不跟随。特殊文件、元数据访问受限、源机必需路径缺失、相对或未解析路径均不能标为通过。
 - 快照严格校验版本、字段名、依赖 ID、重复项、状态组合、完整依赖集合及源机证据；不只比较两份文件的交集。
 
 普通命名卷、匿名卷、外部卷、NFS/CIFS、其他驱动或挂载类型以及非文件型配置和密钥均列为路径排除项。服务引用的外部卷和网络由 `check` 和 `resources` 单独核对。排除项不计为已验证。如需因排除项返回失败，可为 `check` 或 `compare` 指定 `--fail-on-excluded`。
 
-直接绑定挂载和文件型配置、密钥使用相对路径、需要规范化的路径或含 `$`、反斜杠的路径时，标为未验证。`named_bind` 的 `device` 出现这些情况时直接拒绝导出。本工具不替代完整 Compose schema 校验，请输入 Compose 导出的有效 JSON，而不是原始 YAML 或手写短语法。
+直接绑定挂载、服务文件和文件型配置、密钥使用相对路径、需要规范化的路径或含 `$`、反斜杠的路径时，标为未验证。`named_bind` 的 `device` 出现这些情况时直接拒绝导出。本工具不替代完整 Compose schema 校验，请输入 Compose 导出的有效 JSON，而不是原始 YAML 或手写短语法。
 
 ## 路径流程退出码
 
@@ -351,7 +369,7 @@ COMPOSE_CARRY_TEST_RESOURCES=1 go test ./cmd/compose-carry -run TestDockerResour
 
 两个源端 job 使用标准 `ubuntu-24.04` 和 `ubuntu-24.04-arm` 并行运行。每个 job 启动独立的源端、目标端特权 DinD 容器；扫描程序在对应文件系统命名空间内以 UID 1000、零有效 capabilities 执行，只有 daemon 设置需要特权。覆盖缺失、类型不符、修复、映射、链接、权限拒绝和两端外部资源差异。不挂宿主 Docker socket，不发布 daemon TCP 端口。
 
-随后两个目标端 job 并行，分别在原生 ARM64 检查 AMD64 实际导出的统一检查包，以及反方向核对。源端用管道导出。目标端覆盖资源缺失、命名卷目录缺失、同名普通文件、修复、未指定 context 和严格排除策略。应用两种映射后，逐项核对 `inspect` 的目标路径及资源名称与 `check` 的实际结果。全程不传输源 Compose 配置，不写目标快照。合成检查包及架构/提交封套合计编码后不超过16 KiB，仅通过 job outputs 传递，输出缺失、架构或提交不匹配直接失败；不用 QEMU 或外部中转。这是容器隔离测试，不等同于两台物理机。
+随后两个目标端 job 并行，分别在原生 ARM64 检查 AMD64 实际导出的统一检查包，以及反方向核对。源端用管道导出。目标端覆盖资源缺失、命名卷目录缺失、同名普通文件、服务文件缺失、多出的可选环境文件、修复、未指定 context 和严格排除策略。应用两种映射后，逐项核对 `inspect` 的目标路径及资源名称与 `check` 的实际结果。全程不传输源 Compose 配置，不写目标快照。合成检查包及架构/提交封套合计编码后不超过16 KiB，仅通过 job outputs 传递，输出缺失、架构或提交不匹配直接失败；不用 QEMU 或外部中转。这是容器隔离测试，不等同于两台物理机。
 
 所有 job 要求公开仓库，只使用标准 runner；全部测试 job 最长25分钟。桌面平台固定使用标准 windows-2022、windows-11-arm、macos-15-intel、macos-15，并断言原生系统与架构。关闭缓存，不上传 Actions artifacts 或持久构建缓存；安装包只在 runner 临时生成，测试后删除。DinD 容器及匿名卷由 finally 和 always 步骤清理；硬取消后由 GitHub 销毁临时 runner。显式标签发行附件与测试产物分开。免费依赖 GitHub 的公开仓库标准 runner 政策，不代表能控制账号其他工作流或费用。
 

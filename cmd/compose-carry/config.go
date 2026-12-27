@@ -23,7 +23,7 @@ func readConfigStream(in io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
-		return nil, errors.New("no Compose JSON on stdin; pipe docker compose config --format json to --config -")
+		return nil, errors.New("no Compose JSON on stdin; pipe docker compose config --no-env-resolution --format json to --config -")
 	}
 	return data, nil
 }

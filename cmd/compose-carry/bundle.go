@@ -11,7 +11,7 @@ import (
 )
 
 const bundleUsage = `Recommended Linux workflow:
-  docker compose config --format json | compose-carry export --config - [--out carry.json]
+  docker compose config --no-env-resolution --format json | compose-carry export --config - [--out carry.json]
   compose-carry export --config compose.json [--out carry.json]
   compose-carry inspect [--bundle carry.json] [--path-map paths.json]
     [--resource-map names.json] [--format text|json]
@@ -19,6 +19,8 @@ const bundleUsage = `Recommended Linux workflow:
     [--path-map paths.json] [--resource-map names.json] [--all]
     [--fail-on-excluded] [--format text|json]
 Transfer only carry.json yourself. Export never queries Docker; success means written, not verified.
+Only env_file and label_file paths retained by Compose can be checked. Review the exported counts.
+Optional env files must be present as files on both hosts or absent on both.
 Inspect previews source observations and mapped names/paths offline, on any platform.
 Inspect exits 0 for a valid preview (even with source gaps), 2 on errors; it never tests the destination.
 Check scans local paths; a Docker context may point elsewhere. No context means external resources stay unverified.
@@ -80,11 +82,19 @@ func runBundle(command string, args []string, out, errOut io.Writer, runner reso
 		if err := carry.WriteBundle(output, b); err != nil {
 			return fail(err)
 		}
-		unverified, excluded, checked := 0, 0, 0
+		var unverified, excluded, checked, envFiles, labelFiles, optionalAbsent int
 		for _, e := range b.Paths.Entries {
-			if e.Dependency.Kind == "excluded" {
+			switch e.Dependency.Kind {
+			case "excluded":
 				excluded++
 				continue
+			case "env_file", "optional_env_file":
+				envFiles++
+				if e.Expected == "absent" {
+					optionalAbsent++
+				}
+			case "label_file":
+				labelFiles++
 			}
 			checked++
 			if !e.SourceOK() {
@@ -97,7 +107,7 @@ func runBundle(command string, args []string, out, errOut io.Writer, runner reso
 				unresolved++
 			}
 		}
-		_, err = fmt.Fprintf(out, "Exported %q: paths=%d source_unverified=%d path_excluded=%d external_resources=%d (not queried) unresolved_names=%d.\nExport is not verification. Names and paths may be sensitive.\n", output, checked, unverified, excluded, len(b.Resources.Resources), unresolved)
+		_, err = fmt.Fprintf(out, "Exported %q: paths=%d source_unverified=%d path_excluded=%d external_resources=%d (not queried) unresolved_names=%d.\nService file references: env_file=%d (optional_absent=%d) label_file=%d. Only paths retained by Compose are checked.\nExport is not verification. Names and paths may be sensitive.\n", output, checked, unverified, excluded, len(b.Resources.Resources), unresolved, envFiles, optionalAbsent, labelFiles)
 		if err != nil {
 			return fail(fmt.Errorf("cannot write export summary; bundle was already written"))
 		}
@@ -185,7 +195,7 @@ func writeBundleReport(out io.Writer, r carry.BundleReport) error {
 		state = "GAPS / UNVERIFIED / NO CHECKS"
 	}
 	p, s := r.Paths.Summary, r.Resources.Summary
-	if _, err := fmt.Fprintf(out, "%s (exit %d)\n%s\nPaths: matched=%d missing=%d type_mismatch=%d source_unverified=%d target_unverified=%d path_excluded=%d\nResources: present=%d missing=%d unverified=%d context=%q\nView: only_problems=%t; fail_on_excluded=%t\n", state, r.ExitCode, r.Scope, p.Matched, p.TargetMissing, p.TypeMismatch, p.SourceUnverified, p.TargetUnverified, p.Excluded, s.Present, s.Missing, s.Unverified, r.Resources.DockerContext, r.OnlyProblems, r.FailOnExcluded); err != nil {
+	if _, err := fmt.Fprintf(out, "%s (exit %d)\n%s\nPaths: matched=%d missing=%d target_unexpected=%d type_mismatch=%d source_unverified=%d target_unverified=%d path_excluded=%d\nResources: present=%d missing=%d unverified=%d context=%q\nView: only_problems=%t; fail_on_excluded=%t\n", state, r.ExitCode, r.Scope, p.Matched, p.TargetMissing, p.TargetUnexpected, p.TypeMismatch, p.SourceUnverified, p.TargetUnverified, p.Excluded, s.Present, s.Missing, s.Unverified, r.Resources.DockerContext, r.OnlyProblems, r.FailOnExcluded); err != nil {
 		return err
 	}
 	if r.Paths.Excluded > 0 {

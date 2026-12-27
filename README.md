@@ -8,11 +8,13 @@ Export a small `carry.json` on the source host. On the destination, see which se
 
 ## Quick start: one bundle, two commands (Linux)
 
-**Source host** — run with the same Compose files, environment and profiles as your deployment. With v0.8 or later, pipe the rendered JSON directly into the exporter:
+**Source host** — use the same Compose files, environment and profiles as your deployment:
 
 ```sh
-docker compose config --format json | ./compose-carry export --config -
+docker compose config --no-env-resolution --format json | ./compose-carry export --config -
 ```
+
+**Check the `env_file` and `label_file` counts in the export summary.** By default Compose can replace file references with values. `--no-env-resolution` keeps service environment file paths on supported versions. If an expected reference is missing, upgrade Compose and re-export. See [service files](#service-environment-and-label-files).
 
 No intermediate `compose.json` is needed. `--config -` reads up to 16 MiB of UTF-8 JSON from stdin in `export`, `source`, `resource-manifest` and `resources`. In Bash scripts, enable `set -o pipefail` and check the pipeline result so a Compose error is visible. If you already have a private rendered file, `./compose-carry export --config compose.json` still works.
 
@@ -41,7 +43,21 @@ Use `inspect` before sharing a bundle or applying a map. It reads only the bundl
 ./compose-carry inspect --bundle carry.json --path-map paths.json --resource-map names.json --format json
 ```
 
-The maps are optional and the same validation applies as for `check`. Paths show `source_ok`, `source_unverified` or `excluded`. External names show `planned` or `unresolved_name`. Review `source_unverified` on the source host, fix the path or configuration, then export again. `inspect` returns `0` when it renders a valid preview, even with gaps or no entries, and `2` on input/output errors. JSON (`compose-carry.inspect` v1) contains no target observations or migration verdict.
+The maps are optional and the same validation applies as for `check`. Paths show `source_ok`, `source_unverified`, `optional_absent` or `excluded`. External names show `planned` or `unresolved_name`. Review `source_unverified` on the source host, fix the path or configuration, then export again. `inspect` returns `0` when it renders a valid preview, even with gaps or no entries, and `2` on input/output errors. JSON (`compose-carry.inspect` v1) contains no target observations or migration verdict.
+
+## Service environment and label files
+
+Compose normally merges `env_file` values into `environment` and may discard the paths. Use `--no-env-resolution` as in the quick start. Keep rendered JSON private: Compose itself may still read files and include sensitive values. `compose-carry` scans only path metadata and never copies file contents, environment values or labels into the bundle.
+
+| Service declaration | Source | Destination requirement |
+| --- | --- | --- |
+| `env_file` (required by default) or `label_file` | Regular file | Regular file |
+| `env_file` with `required: false` | Regular file | Regular file |
+| `env_file` with `required: false` | Confirmed missing (`optional_absent` in `inspect`) | Must also be missing; an extra file or directory is `target_unexpected` (exit `1`) |
+
+For example, an extra `local.env` on the destination can change the service environment. The bundle records `expected: "absent"` when that optional file is missing on the source. A symlink, inaccessible metadata or an unresolved path does not prove absence. Use `--path-map` when the destination path differs.
+
+`export` counts references, not unique paths. `env_file` includes optional entries; `optional_absent` counts the missing ones. Only declarations retained in the rendered JSON can be checked. Project `.env`, CLI `--env-file` and inline `environment`/`labels` are not inferred as service files. Use v0.9+ on both hosts and re-export: older bundles still load but cannot recover omitted references, and v0.8 rejects the new dependency kinds.
 
 ## Local named bind mounts (Linux)
 
@@ -67,7 +83,7 @@ This checks the declared directory, not an existing Docker volume's live mount o
 
 ## Install a packaged binary
 
-Download the package for your platform and `SHA256SUMS` from the same [release](https://github.com/565431hzhang/compose-carry/releases/latest). Use v0.8 or newer for `inspect`, `--config -` and local named binds.
+Download the package for your platform and `SHA256SUMS` from the same [release](https://github.com/565431hzhang/compose-carry/releases/latest). Use v0.9 or newer for service `env_file`/`label_file` checks; v0.8 or newer is sufficient for `inspect`, `--config -` and local named binds.
 
 | Host | Package suffix | Support |
 | --- | --- | --- |
@@ -149,7 +165,7 @@ Export the effective configuration using the same `-f`, environment, project dir
 
 ```sh
 umask 077
-docker compose config --format json > compose.json
+docker compose config --no-env-resolution --format json > compose.json
 ./compose-carry source --config compose.json --out source.json
 ```
 
@@ -182,7 +198,7 @@ type_mismatch      service="db" kind=bind source_path="/srv/db/data" target_path
 matched            service="worker" kind=secret source_path="/srv/worker/token" target_path="/srv/worker/token" ...
 ```
 
-`matched` means **existence and file/directory type only**, not identical contents or working permissions. JSON includes the scope, in-scope/excluded counts, exit code, and each dependency's expected type and both observations.
+`matched` means **existence and file/directory type only**, or confirmed absence on both hosts for an optional service `env_file`. It does not verify contents or permissions. JSON includes the scope, in-scope/excluded counts, exit code, and each dependency's expectation and both observations.
 
 ## Focus on problems and control exclusions
 
@@ -191,7 +207,7 @@ matched            service="worker" kind=secret source_path="/srv/worker/token" 
 ./compose-carry compare --source source.json --target target.json --only-problems --fail-on-excluded --format json
 ```
 
-Every comparison includes a full `summary` with six counts: `matched`, `target_missing`, `type_mismatch`, `source_unverified`, `target_unverified`, and `excluded`, including zeros. Counts are per dependency entry, not unique path; `checked` is the number of in-scope entries, not successes.
+Every comparison includes the established six summary counts (`matched`, `target_missing`, `type_mismatch`, `source_unverified`, `target_unverified`, and `excluded`), including zeros. When an optional env file was absent on the source, `target_unexpected` is added if a destination file appears. Counts are per dependency entry, not unique path; `checked` is the number of in-scope entries, not successes.
 
 `--only-problems` hides only matched result rows, retaining exclusions. It never changes the full summary, counts or exit decision. JSON explicitly includes `only_problems` and `fail_on_excluded`; a filtered empty `results` is `[]`, not a claim that nothing was checked. Text shows the full summary before rows and the number shown.
 
@@ -299,12 +315,13 @@ Failures remain `unverified` with exit `1`; JSON and text include a fixed `hint`
 - Direct bind mounts from rendered Compose JSON; their expected type comes from the source host's metadata, not the path's extension.
 - Referenced, non-external local named binds (`named_bind`); the device must be a directory.
 - Only service-referenced, file-backed `configs` and `secrets`; these must be regular files.
-- The exact absolute source path, or its explicit mapped destination path. File/ancestor symlinks are not followed; special files, unreadable metadata, missing source paths and non-canonical/unresolved paths remain unverified.
+- Service `env_file` and `label_file` declarations retained by Compose. An optional environment file absent on the source must also be absent on the destination.
+- The exact absolute source path, or its explicit mapped destination path. File/ancestor symlinks are not followed; special files, unreadable metadata, missing required paths and non-canonical/unresolved paths remain unverified on the source.
 - Snapshot version, exact field names, dependency IDs, duplicate entries, legal states, complete dependency sets and preserved source evidence. Mismatched snapshots fail rather than silently comparing their intersection.
 
 The path section excludes ordinary named volumes, anonymous volumes, external volumes, NFS/CIFS and other plugins, other mount types and non-file configs/secrets. Referenced external volumes and networks are checked separately by `check` and `resources`. Exclusions never count as verified. Use `--fail-on-excluded` with `check` or `compare` to fail on recorded exclusions.
 
-Relative paths, paths needing normalization and paths containing `$` or backslashes are unverified for direct binds and file configs/secrets. For `named_bind` these invalid devices stop export. This is not a full Compose schema validator; give it the effective JSON produced by Compose, not raw YAML or hand-authored shorthand.
+Relative paths, paths needing normalization and paths containing `$` or backslashes are unverified for direct binds, service files and file configs/secrets. For `named_bind` these invalid devices stop export. This is not a full Compose schema validator; give it the effective JSON produced by Compose, not raw YAML or hand-authored shorthand.
 
 ## Path workflow exit codes
 
@@ -352,7 +369,7 @@ The resource integration test is opt-in locally and explicitly enabled on dispos
 
 Two source jobs run concurrently on standard `ubuntu-24.04` and `ubuntu-24.04-arm`. Each runs two independent privileged DinD containers: source and destination. The scanner executes inside the corresponding filesystem namespace as UID 1000 with zero effective capabilities; only daemon setup is privileged. Tests cover missing/type-mismatched paths, repairs, mapping, symlinks, permission denial and independent external resources. No host Docker socket is mounted and no daemon TCP port is published.
 
-Two destination jobs then run concurrently, checking an actual AMD64-generated export bundle on native ARM64 and the reverse. The source pipes the rendered configuration into `export`. The destination tests missing resources, a missing named bind directory, a file in its place, repairs, context diagnostics and strict exclusions. With both maps applied, the test compares every path and resource name in `inspect` with the actual `check`. It transfers no source configuration and writes no target snapshot. Only a small synthetic bundle, bounded with its envelope to 16 KiB after base64 encoding, crosses jobs through outputs; missing/mismatched outputs fail the test. No QEMU or external relay is used. These are container-isolated environments, not two physical servers.
+Two destination jobs then run concurrently, checking an actual AMD64-generated export bundle on native ARM64 and the reverse. The source pipes the rendered configuration into `export`. The destination tests missing resources, a missing named bind directory, a file in its place, missing service files, an unexpected optional environment file, repairs, context diagnostics and strict exclusions. With both maps applied, the test compares every path and resource name in `inspect` with the actual `check`. It transfers no source configuration and writes no target snapshot. Only a small synthetic bundle, bounded with its envelope to 16 KiB after base64 encoding, crosses jobs through outputs; missing/mismatched outputs fail the test. No QEMU or external relay is used. These are container-isolated environments, not two physical servers.
 
 All jobs require a public repository and use standard runners. All test jobs stop after 25 minutes. Desktop jobs use standard `windows-2022`, `windows-11-arm`, `macos-15-intel` and `macos-15`, with explicit native OS/architecture assertions. Setup caches are disabled; no Actions artifacts or persistent build caches are uploaded. Packages exist only temporarily on the runner and are removed after tests. DinD containers and their anonymous volumes are removed on normal/failure exits with an always-run fallback; GitHub disposes of the runner after hard cancellation. Explicit tag-triggered Release attachments are separate from test artifacts. Free execution relies on GitHub's public-repository standard-runner policy; these safeguards do not control other account workflows or charges.
 

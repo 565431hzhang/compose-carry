@@ -15,7 +15,7 @@ import (
 const usage = `compose-carry ` + buildinfo.Version + ` — check host paths, external volumes and networks before a Compose move
 
 Recommended (Linux):
-  docker compose config --format json | compose-carry export --config -
+  docker compose config --no-env-resolution --format json | compose-carry export --config -
   compose-carry inspect [--bundle carry.json] [--path-map paths.json] [--resource-map names.json] [--format text|json]
   compose-carry check [--docker-context NAME] [--all]
   Transfer carry.json between hosts. Optional inspect works offline on all platforms.
@@ -35,7 +35,7 @@ Compare options: --only-problems hides matched entries, not exclusions.
 --fail-on-excluded returns 1 for recorded exclusions, not uninventoried resources.
 
 Run source on the source Linux host and target on the target Linux host.
-Export config with: docker compose config --format json
+Use --no-env-resolution to retain service env_file paths. Check that Compose kept the expected env_file and label_file references.
 All --config commands accept - for JSON on stdin (16 MiB maximum).
 Output files must not exist. Treat snapshots as sensitive metadata.
 Exit codes: 0 scoped checks pass or export/preview succeeds; 1 gaps/unverified/no checks/policy failure; 2 input/runtime error.
@@ -171,7 +171,7 @@ func run(args []string, out, errOut io.Writer) int {
 				return fail(fmt.Errorf("cannot write report"))
 			}
 			s := report.Summary
-			if _, err := fmt.Fprintf(out, "Full summary: matched=%d target_missing=%d type_mismatch=%d source_unverified=%d target_unverified=%d excluded=%d\n", s.Matched, s.TargetMissing, s.TypeMismatch, s.SourceUnverified, s.TargetUnverified, s.Excluded); err != nil {
+			if _, err := fmt.Fprintf(out, "Full summary: matched=%d target_missing=%d target_unexpected=%d type_mismatch=%d source_unverified=%d target_unverified=%d excluded=%d\n", s.Matched, s.TargetMissing, s.TargetUnexpected, s.TypeMismatch, s.SourceUnverified, s.TargetUnverified, s.Excluded); err != nil {
 				return fail(fmt.Errorf("cannot write report"))
 			}
 			if _, err := fmt.Fprintf(out, "View: only_problems=%t; fail_on_excluded=%t; shown=%d of %d entries\n", report.OnlyProblems, report.FailOnExcluded, len(report.Results), report.Checked+report.Excluded); err != nil {

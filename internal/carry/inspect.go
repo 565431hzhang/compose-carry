@@ -12,6 +12,7 @@ type Inspection struct {
 
 type InspectionSummary struct {
 	SourceOK          int `json:"source_ok"`
+	OptionalAbsent    int `json:"optional_absent,omitempty"`
 	SourceUnverified  int `json:"source_unverified"`
 	Excluded          int `json:"excluded"`
 	ExternalResources int `json:"external_resources"`
@@ -47,6 +48,9 @@ func InspectBundle(b Bundle, paths map[string]string, mapping ResourceMap) (Insp
 		case e.Dependency.Kind == "excluded":
 			p.Status = "excluded"
 			view.Summary.Excluded++
+		case e.Expected == "absent":
+			p.Status = "optional_absent"
+			view.Summary.OptionalAbsent++
 		case !e.SourceOK():
 			p.Status = "source_unverified"
 			view.Summary.SourceUnverified++

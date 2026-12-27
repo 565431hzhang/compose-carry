@@ -12,6 +12,48 @@ import (
 	"github.com/565431hzhang/compose-carry/internal/carry"
 )
 
+func TestOptionalEnvFileCLI(t *testing.T) {
+	t.Chdir(t.TempDir())
+	deps, err := carry.ParseCompose([]byte(`{"services":{"api":{"env_file":[{"path":"/app/local.env","required":false}]}}}`))
+	if err != nil || len(deps) != 1 {
+		t.Fatal(err, deps)
+	}
+	e := carry.Entry{Dependency: deps[0], Expected: "absent", Source: carry.Observation{State: "missing", Type: "unknown"}}
+	b := carry.Bundle{Kind: carry.BundleKind, Version: 1,
+		Paths:     carry.Snapshot{Version: carry.Version, Phase: "source", Entries: []carry.Entry{e}},
+		Resources: carry.ResourceManifest{Kind: carry.ResourceManifestKind, Version: 1, Resources: []carry.Resource{}},
+	}
+	if err := carry.WriteBundle("carry.json", b); err != nil {
+		t.Fatal(err)
+	}
+	if err := carry.WriteSnapshot("source.json", b.Paths); err != nil {
+		t.Fatal(err)
+	}
+	e.Target = &carry.Observation{State: "observed", Type: "file"}
+	if err := carry.WriteSnapshot("target.json", carry.Snapshot{Version: carry.Version, Phase: "target", Entries: []carry.Entry{e}}); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	if code := run([]string{"inspect"}, &out, &stderr); code != 0 || !strings.Contains(out.String(), "optional_absent=1") || strings.Contains(out.String(), "No in-scope") || strings.Contains(out.String(), "Review source issues") {
+		t.Fatal(code, out.String(), stderr.String())
+	}
+	out.Reset()
+	var view carry.Inspection
+	if code := run([]string{"inspect", "--format", "json"}, &out, &stderr); code != 0 || json.Unmarshal(out.Bytes(), &view) != nil || view.Summary != (carry.InspectionSummary{OptionalAbsent: 1}) || len(view.Paths) != 1 || view.Paths[0].Status != "optional_absent" || view.Paths[0].Source.State != "missing" {
+		t.Fatal(code, out.String(), stderr.String())
+	}
+	out.Reset()
+	args := []string{"compare", "--source", "source.json", "--target", "target.json", "--only-problems"}
+	if code := run(args, &out, &stderr); code != 1 || !strings.Contains(out.String(), "target_unexpected=1") || !strings.Contains(out.String(), "expected=absent source=missing/unknown target=observed/file") {
+		t.Fatal(code, out.String(), stderr.String())
+	}
+	out.Reset()
+	var report compareOutput
+	if code := run(append(args, "--format", "json"), &out, &stderr); code != 1 || json.Unmarshal(out.Bytes(), &report) != nil || report.ExitCode != code || !report.OnlyProblems || report.Summary.TargetUnexpected != 1 || len(report.Results) != 1 || report.Results[0].Status != "target_unexpected" {
+		t.Fatal(code, out.String(), stderr.String())
+	}
+}
+
 func TestInspectCLI(t *testing.T) {
 	root := t.TempDir()
 	t.Chdir(root)

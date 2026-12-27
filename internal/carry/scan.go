@@ -115,10 +115,7 @@ func SnapshotExitCode(s Snapshot) int {
 			continue
 		}
 		checked++
-		if !e.SourceOK() {
-			return 1
-		}
-		if e.Target != nil && (e.Target.State != "observed" || e.Target.Type != e.Expected) {
+		if !e.SourceOK() || (e.Target != nil && e.targetStatus() != "matched") {
 			return 1
 		}
 	}

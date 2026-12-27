@@ -27,7 +27,11 @@ type Entry struct {
 }
 
 // SourceOK reports whether the saved source observation supplies a usable baseline.
+// A confirmed absence matters: adding an optional file can change the environment.
 func (e Entry) SourceOK() bool {
+	if e.Expected == "absent" {
+		return e.Dependency.Kind == "optional_env_file" && e.Source.State == "missing"
+	}
 	return e.Source.State == "observed" && e.Source.Type == e.Expected
 }
 
@@ -46,15 +50,19 @@ type Snapshot struct {
 }
 
 func expectedType(d Dependency, o Observation) string {
-	if d.Kind == "named_bind" {
+	switch d.Kind {
+	case "named_bind":
 		// Docker's local volume driver mounts the device onto a directory.
 		return "directory"
-	}
-	if d.Kind == "config" || d.Kind == "secret" {
+	case "config", "secret", "env_file", "label_file", "optional_env_file":
+		if d.Kind == "optional_env_file" && o.State == "missing" {
+			return "absent"
+		}
 		return "file"
-	}
-	if d.Kind == "bind" && o.State == "observed" {
-		return o.Type
+	case "bind":
+		if o.State == "observed" {
+			return o.Type
+		}
 	}
 	return "unknown"
 }
@@ -95,7 +103,7 @@ func (s Snapshot) Validate() error {
 			if !validPath(d.Path) {
 				return invalid
 			}
-		case "bind", "config", "secret":
+		case "bind", "config", "secret", "env_file", "optional_env_file", "label_file":
 			if d.Path == "" {
 				return invalid
 			}

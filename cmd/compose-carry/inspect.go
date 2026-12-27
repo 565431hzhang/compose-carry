@@ -15,7 +15,7 @@ func writeInspection(out io.Writer, view carry.Inspection, format string) error 
 		return enc.Encode(view)
 	}
 	s := view.Summary
-	if _, err := fmt.Fprintf(out, "OFFLINE PREVIEW — saved source observations; destination not checked.\nPaths: source_ok=%d source_unverified=%d excluded=%d\nExternal resources: total=%d unresolved_names=%d\n", s.SourceOK, s.SourceUnverified, s.Excluded, s.ExternalResources, s.UnresolvedNames); err != nil {
+	if _, err := fmt.Fprintf(out, "OFFLINE PREVIEW — saved source observations; destination not checked.\nPaths: source_ok=%d optional_absent=%d source_unverified=%d excluded=%d\nExternal resources: total=%d unresolved_names=%d\n", s.SourceOK, s.OptionalAbsent, s.SourceUnverified, s.Excluded, s.ExternalResources, s.UnresolvedNames); err != nil {
 		return err
 	}
 	for _, p := range view.Paths {
@@ -30,7 +30,7 @@ func writeInspection(out io.Writer, view carry.Inspection, format string) error 
 			return err
 		}
 	}
-	if s.SourceOK+s.SourceUnverified+s.ExternalResources == 0 {
+	if s.SourceOK+s.OptionalAbsent+s.SourceUnverified+s.ExternalResources == 0 {
 		_, err := fmt.Fprintln(out, "No in-scope dependencies to check.")
 		return err
 	}

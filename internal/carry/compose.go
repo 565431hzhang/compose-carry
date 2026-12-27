@@ -167,13 +167,62 @@ func namedBindDevice(raw json.RawMessage) (string, error) {
 	return "", nil
 }
 
+// Compose versions differ in whether required env files render as strings
+// or objects. Never infer a file from expanded environment or label values.
+func serviceFile(field string, raw json.RawMessage) (kind, path string, err error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return "", "", errors.New("empty file declaration")
+	}
+	if raw[0] == '"' {
+		if json.Unmarshal(raw, &path) != nil || path == "" {
+			return "", "", errors.New("invalid file path")
+		}
+		return field, path, nil
+	}
+	if field != "env_file" {
+		return "", "", errors.New("expected label file path")
+	}
+	obj, err := object(raw)
+	if err != nil {
+		return "", "", err
+	}
+	kind = field
+	for key, value := range obj {
+		switch key {
+		case "path":
+			path, err = text(obj, key, true)
+		case "format":
+			// Parsing the file (including raw format) is Compose's job.
+			_, err = text(obj, key, true)
+		case "required":
+			switch string(bytes.TrimSpace(value)) {
+			case "true":
+			case "false":
+				kind = "optional_env_file"
+			default:
+				return "", "", errors.New("expected boolean required")
+			}
+		default:
+			return "", "", errors.New("unknown env_file attribute")
+		}
+		if err != nil {
+			return "", "", err
+		}
+	}
+	if path == "" {
+		return "", "", errors.New("missing env_file path")
+	}
+	return kind, path, nil
+}
+
 func ParseCompose(data []byte) ([]Dependency, error) {
 	deps, err := parseCompose(data)
 	if errors.Is(err, errNamedBindDevice) {
 		return nil, errNamedBindDevice
 	}
 	if err != nil {
-		return nil, errors.New("invalid Compose JSON; use docker compose config --format json and check service dependency definitions")
+		return nil, errors.New("invalid Compose JSON; use docker compose config --no-env-resolution --format json and check service dependency definitions")
 	}
 	return deps, nil
 }
@@ -230,6 +279,26 @@ func parseCompose(data []byte) ([]Dependency, error) {
 		svc, err := object(raw)
 		if err != nil {
 			return nil, err
+		}
+		for _, field := range []string{"env_file", "label_file"} {
+			raw, ok := svc[field]
+			if !ok {
+				continue
+			}
+			files := []json.RawMessage{raw}
+			if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte(`"`)) {
+				files, err = array(svc, field)
+				if err != nil {
+					return nil, err
+				}
+			}
+			for i, file := range files {
+				kind, path, err := serviceFile(field, file)
+				if err != nil {
+					return nil, err
+				}
+				deps = append(deps, dependency(service, kind, fmt.Sprintf("%s[%d]", field, i), path))
+			}
 		}
 		mounts, err := array(svc, "volumes")
 		if err != nil {

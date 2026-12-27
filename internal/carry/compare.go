@@ -5,7 +5,7 @@ import (
 	"sort"
 )
 
-const Scope = "Host paths for direct binds, local named binds and file configs/secrets: existence and type only. Contents, permissions and application readiness are not verified."
+const Scope = "Host paths for direct binds, local named binds, service env/label files and file configs/secrets: existence and type only. Contents, permissions and application readiness are not verified."
 
 type Result struct {
 	Dependency Dependency  `json:"dependency"`
@@ -19,6 +19,7 @@ type Result struct {
 type Summary struct {
 	Matched          int `json:"matched"`
 	TargetMissing    int `json:"target_missing"`
+	TargetUnexpected int `json:"target_unexpected,omitempty"`
 	TypeMismatch     int `json:"type_mismatch"`
 	SourceUnverified int `json:"source_unverified"`
 	TargetUnverified int `json:"target_unverified"`
@@ -32,6 +33,30 @@ type Report struct {
 	Excluded int      `json:"excluded"`
 	ExitCode int      `json:"exit_code"`
 	Results  []Result `json:"results"`
+}
+
+// targetStatus compares a destination observation to a usable source baseline.
+// In particular, only a confirmed missing path satisfies an absent baseline.
+func (e Entry) targetStatus() string {
+	switch e.Target.State {
+	case "missing":
+		if e.Expected == "absent" {
+			return "matched"
+		}
+		return "target_missing"
+	case "not_directory":
+		return "type_mismatch"
+	case "observed":
+		if e.Expected == "absent" {
+			return "target_unexpected"
+		}
+		if e.Target.Type != e.Expected {
+			return "type_mismatch"
+		}
+		return "matched"
+	default:
+		return "target_unverified"
+	}
 }
 
 func Compare(source, target Snapshot) (Report, error) {
@@ -61,22 +86,16 @@ func Compare(source, target Snapshot) (Report, error) {
 			report.Excluded++
 		case !s.SourceOK():
 			result.Status = "source_unverified"
-		case t.Target.State == "missing":
-			result.Status = "target_missing"
-		case t.Target.State == "not_directory":
-			result.Status = "type_mismatch"
-		case t.Target.State != "observed":
-			result.Status = "target_unverified"
-		case t.Target.Type != s.Expected:
-			result.Status = "type_mismatch"
 		default:
-			result.Status = "matched"
+			result.Status = t.targetStatus()
 		}
 		switch result.Status {
 		case "matched":
 			report.Summary.Matched++
 		case "target_missing":
 			report.Summary.TargetMissing++
+		case "target_unexpected":
+			report.Summary.TargetUnexpected++
 		case "type_mismatch":
 			report.Summary.TypeMismatch++
 		case "source_unverified":

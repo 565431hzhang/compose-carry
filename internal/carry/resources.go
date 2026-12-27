@@ -102,7 +102,7 @@ type ResourceReport struct {
 func ParseResources(data []byte) ([]Resource, error) {
 	resources, err := parseResources(data)
 	if err != nil {
-		return nil, errors.New("invalid external resource references; use rendered docker compose config --format json with boolean external definitions")
+		return nil, errors.New("invalid external resource references; use docker compose config --no-env-resolution --format json with boolean external definitions")
 	}
 	return resources, nil
 }

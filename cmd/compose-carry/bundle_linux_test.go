@@ -152,6 +152,45 @@ func TestBundleLinuxWorkflow(t *testing.T) {
 	}
 }
 
+func TestBundleOptionalEnvFile(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	optional, mapped := filepath.Join(root, "local.env"), filepath.Join(root, "other.env")
+	config := fmt.Sprintf(`{"services":{"app":{"env_file":[{"path":%q,"required":false}],"label_file":%q}}}`, optional, filepath.Join(root, "app.labels"))
+	for name, body := range map[string]string{
+		"compose.json": config, "paths.json": fmt.Sprintf(`{%q:%q}`, optional, mapped), "app.labels": "key=private-label",
+	} {
+		if err := os.WriteFile(name, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, stderr bytes.Buffer
+	if code := run([]string{"export", "--config", "compose.json"}, &out, &stderr); code != 0 || !strings.Contains(out.String(), "env_file=1 (optional_absent=1) label_file=1") || !strings.Contains(out.String(), "source_unverified=0") {
+		t.Fatal(code, out.String(), stderr.String())
+	}
+	if err := os.WriteFile(mapped, []byte("EXTRA=private-value"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if code := run([]string{"check"}, &out, &stderr); code != 0 || !strings.Contains(out.String(), "matched=2") {
+		t.Fatal(code, out.String(), stderr.String())
+	}
+	args := []string{"check", "--path-map", "paths.json"}
+	out.Reset()
+	if code := run(args, &out, &stderr); code != 1 || !strings.Contains(out.String(), "target_unexpected=1") || !strings.Contains(out.String(), "path target_unexpected") {
+		t.Fatal(code, out.String(), stderr.String())
+	}
+	out.Reset()
+	var report carry.BundleReport
+	if code := run(append(args, "--format", "json"), &out, &stderr); code != 1 || json.Unmarshal(out.Bytes(), &report) != nil || strings.Contains(out.String(), "private-") {
+		t.Fatal(code, out.String(), stderr.String())
+	}
+	p := report.Paths
+	if report.ExitCode != 1 || !report.OnlyProblems || p.Checked != 2 || p.Summary != (carry.Summary{Matched: 1, TargetUnexpected: 1}) || len(p.Results) != 1 || p.Results[0].Status != "target_unexpected" || p.Results[0].TargetPath != mapped {
+		t.Fatal(report)
+	}
+}
+
 func TestBundleLinuxCases(t *testing.T) {
 	root := t.TempDir()
 	for _, tc := range []struct {

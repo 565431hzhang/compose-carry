@@ -193,7 +193,7 @@ func smokeOffline(t *testing.T, executable string) {
 		}
 		return out
 	}
-	input := []byte(`{"services":{"app":{"volumes":[{"type":"bind","source":"/srv/data","target":"/data"},{"type":"volume","source":"external","target":"/external"}]}},"volumes":{"external":{"external":true,"name":"shared"}}}`)
+	input := []byte(`{"services":{"app":{"env_file":[{"path":"/srv/local.env","required":false}],"volumes":[{"type":"bind","source":"/srv/data","target":"/data"},{"type":"volume","source":"external","target":"/external"}]}},"volumes":{"external":{"external":true,"name":"shared"}}}`)
 	config := filepath.Join(root, "compose.json")
 	if err := os.WriteFile(config, input, 0600); err != nil {
 		t.Fatal(err)
@@ -202,15 +202,22 @@ func smokeOffline(t *testing.T, executable string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var dep carry.Dependency
+	source := carry.Snapshot{Version: carry.Version, Phase: "source"}
+	target := carry.Snapshot{Version: carry.Version, Phase: "target"}
 	for _, d := range deps {
-		if d.Kind == "bind" {
-			dep = d
+		e := carry.Entry{Dependency: d}
+		switch d.Kind {
+		case "bind":
+			e.Expected, e.Source = "directory", carry.Observation{State: "observed", Type: "directory"}
+		case "optional_env_file":
+			e.Expected, e.Source = "absent", carry.Observation{State: "missing", Type: "unknown"}
+		default:
+			continue
 		}
+		source.Entries = append(source.Entries, e)
+		e.Target = &e.Source
+		target.Entries = append(target.Entries, e)
 	}
-	o := carry.Observation{State: "observed", Type: "directory"}
-	source := carry.Snapshot{Version: carry.Version, Phase: "source", Entries: []carry.Entry{{Dependency: dep, Expected: "directory", Source: o}}}
-	target := carry.Snapshot{Version: carry.Version, Phase: "target", Entries: []carry.Entry{{Dependency: dep, Expected: "directory", Source: o, Target: &o}}}
 	sp, tp := filepath.Join(root, "source.json"), filepath.Join(root, "target.json")
 	if err := carry.WriteSnapshot(sp, source); err != nil {
 		t.Fatal(err)
@@ -220,7 +227,7 @@ func smokeOffline(t *testing.T, executable string) {
 	}
 	out := invoke(0, "compare", "--source", sp, "--target", tp, "--format", "json")
 	var report carry.Report
-	if json.Unmarshal(out, &report) != nil || report.ExitCode != 0 || report.Summary.Matched != 1 {
+	if json.Unmarshal(out, &report) != nil || report.ExitCode != 0 || report.Summary.Matched != 2 {
 		t.Fatal(string(out))
 	}
 	manifest := filepath.Join(root, "resources.json")
@@ -239,7 +246,7 @@ func smokeOffline(t *testing.T, executable string) {
 	}
 	out = invoke(0, "inspect", "--bundle", previewFile, "--format", "json")
 	var view carry.Inspection
-	if json.Unmarshal(out, &view) != nil || view.Kind != "compose-carry.inspect" || view.Summary.SourceOK != 1 || len(view.Resources) != 1 || view.Resources[0].Status != "planned" {
+	if json.Unmarshal(out, &view) != nil || view.Kind != "compose-carry.inspect" || view.Summary.SourceOK != 1 || view.Summary.OptionalAbsent != 1 || len(view.Resources) != 1 || view.Resources[0].Status != "planned" {
 		t.Fatal(string(out))
 	}
 	if runtime.GOOS != "linux" {
