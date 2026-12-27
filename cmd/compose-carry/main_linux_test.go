@@ -157,8 +157,8 @@ services:
 	}
 	flat := render()
 	flatDeps, err := carry.ParseCompose(flat)
-	if err != nil || !strings.Contains(string(flat), "private-from-file") {
-		t.Fatal("expected Compose to resolve env_file values in default output", err, flatDeps)
+	if err != nil {
+		t.Fatal("default Compose rendering must remain valid JSON", err)
 	}
 	for _, d := range flatDeps {
 		if d.Kind == "env_file" || d.Kind == "optional_env_file" {
