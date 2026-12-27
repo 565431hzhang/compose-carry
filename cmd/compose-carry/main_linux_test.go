@@ -166,8 +166,16 @@ services:
 		}
 	}
 	preserved := render("--no-env-resolution")
-	if strings.Contains(string(preserved), "private-from-file") {
-		t.Fatal("Compose resolved env_file despite --no-env-resolution; use a newer plugin")
+	preservedDeps, err := carry.ParseCompose(preserved)
+	if err != nil {
+		t.Fatal("Compose --no-env-resolution output must remain valid JSON", err)
+	}
+	preservedCounts := map[string]int{}
+	for _, d := range preservedDeps {
+		preservedCounts[d.Kind]++
+	}
+	if preservedCounts["env_file"] != 1 || preservedCounts["optional_env_file"] != 1 || preservedCounts["label_file"] != 1 {
+		t.Skip("installed Compose does not preserve service file declarations with --no-env-resolution; use a newer plugin")
 	}
 	b, err := carry.ExportBundle(preserved)
 	if err != nil || len(b.Paths.Entries) != 3 || carry.SnapshotExitCode(b.Paths) != 0 {
