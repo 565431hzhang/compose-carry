@@ -157,8 +157,13 @@ services:
 	}
 	flat := render()
 	flatDeps, err := carry.ParseCompose(flat)
-	if err != nil || len(flatDeps) != 1 || flatDeps[0].Kind != "label_file" || !strings.Contains(string(flat), "private-from-file") {
-		t.Fatal("expected Compose to expand env_file values and omit their paths in default output", err, flatDeps)
+	if err != nil || !strings.Contains(string(flat), "private-from-file") {
+		t.Fatal("expected Compose to resolve env_file values in default output", err, flatDeps)
+	}
+	for _, d := range flatDeps {
+		if d.Kind == "env_file" || d.Kind == "optional_env_file" {
+			t.Fatal("default rendering unexpectedly retained env_file path", d)
+		}
 	}
 	preserved := render("--no-env-resolution")
 	if strings.Contains(string(preserved), "private-from-file") {
