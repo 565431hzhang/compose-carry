@@ -29,15 +29,15 @@ func TestLinuxScan(t *testing.T) {
 		path string
 		want Observation
 	}{
-		{"/", Observation{"observed", "directory"}},
-		{root, Observation{"observed", "directory"}},
-		{file, Observation{"observed", "file"}},
-		{filepath.Join(root, "absent"), Observation{"missing", "unknown"}},
-		{link, Observation{"symlink", "unknown"}},
-		{filepath.Join(link, "config"), Observation{"symlink", "unknown"}},
-		{dangling, Observation{"symlink", "unknown"}},
-		{filepath.Join(file, "child"), Observation{"not_directory", "unknown"}},
-		{fifo, Observation{"special", "unknown"}},
+		{"/", Observation{State: "observed", Type: "directory"}},
+		{root, Observation{State: "observed", Type: "directory"}},
+		{file, Observation{State: "observed", Type: "file"}},
+		{filepath.Join(root, "absent"), Observation{State: "missing", Type: "unknown"}},
+		{link, Observation{State: "symlink", Type: "unknown"}},
+		{filepath.Join(link, "config"), Observation{State: "symlink", Type: "unknown"}},
+		{dangling, Observation{State: "symlink", Type: "unknown"}},
+		{filepath.Join(file, "child"), Observation{State: "not_directory", Type: "unknown"}},
+		{fifo, Observation{State: "special", Type: "unknown"}},
 	}
 	for _, c := range cases {
 		if got := inspectPath(c.path); got != c.want {

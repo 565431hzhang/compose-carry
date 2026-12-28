@@ -14,7 +14,7 @@ const bundleUsage = `Recommended Linux workflow:
   compose-carry pack [-f FILE ...] [--profile NAME ...] [--env-file FILE ...]
     [-p NAME] [--project-directory DIR] [export options]
   compose-carry export --config FILE|- [export options]
-  Export options: [--out carry.json] [--include-build] [--strict]
+  Export options: [--out carry.json] [--include-build] [--include-watch] [--strict]
     [--expect-env-files N] [--expect-label-files N]
   compose-carry inspect [--bundle carry.json] [--path-map paths.json]
     [--resource-map names.json] [--format text|json]
@@ -24,6 +24,8 @@ const bundleUsage = `Recommended Linux workflow:
 Pack runs docker compose config in a trusted project; export reads rendered JSON without Docker.
 Transfer only carry.json yourself. Success means written, not verified.
 --include-build checks local contexts, Dockerfiles and file-backed build secrets.
+--include-watch checks local develop.watch files and directories, not their contents.
+Service devices require matching host node type and major:minor; CDI selectors are exclusions.
 --strict stops before writing on source gaps, exclusions, unresolved names or no checks (exit 1).
 Expected reference count mismatch stops before writing (exit 2). Optional env files count too.
 Inspect/check/target: repeat --move /old=/new for whole trees; exact --path-map entries win.
@@ -153,7 +155,7 @@ func writeBundleReport(out io.Writer, r carry.BundleReport) error {
 		state = "GAPS / UNVERIFIED / NO CHECKS"
 	}
 	p, s := r.Paths.Summary, r.Resources.Summary
-	if _, err := fmt.Fprintf(out, "%s (exit %d)\n%s\nPaths: matched=%d missing=%d target_unexpected=%d type_mismatch=%d source_unverified=%d target_unverified=%d path_excluded=%d\nResources: present=%d missing=%d unverified=%d context=%q\nView: only_problems=%t; fail_on_excluded=%t\n", state, r.ExitCode, r.Scope, p.Matched, p.TargetMissing, p.TargetUnexpected, p.TypeMismatch, p.SourceUnverified, p.TargetUnverified, p.Excluded, s.Present, s.Missing, s.Unverified, r.Resources.DockerContext, r.OnlyProblems, r.FailOnExcluded); err != nil {
+	if _, err := fmt.Fprintf(out, "%s (exit %d)\n%s\nPaths: matched=%d missing=%d target_unexpected=%d type_mismatch=%d device_mismatch=%d source_unverified=%d target_unverified=%d path_excluded=%d\nResources: present=%d missing=%d unverified=%d context=%q\nView: only_problems=%t; fail_on_excluded=%t\n", state, r.ExitCode, r.Scope, p.Matched, p.TargetMissing, p.TargetUnexpected, p.TypeMismatch, p.DeviceMismatch, p.SourceUnverified, p.TargetUnverified, p.Excluded, s.Present, s.Missing, s.Unverified, r.Resources.DockerContext, r.OnlyProblems, r.FailOnExcluded); err != nil {
 		return err
 	}
 	if r.Paths.Excluded > 0 {
@@ -162,7 +164,7 @@ func writeBundleReport(out io.Writer, r carry.BundleReport) error {
 		}
 	}
 	for _, item := range r.Paths.Results {
-		if _, err := fmt.Fprintf(out, "path %-18s service=%q kind=%s ref=%q source_path=%q target_path=%q expected=%s source=%s/%s target=%s/%s\n", item.Status, item.Dependency.Service, item.Dependency.Kind, item.Dependency.Reference, item.Dependency.Path, item.TargetPath, item.Expected, item.Source.State, item.Source.Type, item.Target.State, item.Target.Type); err != nil {
+		if _, err := fmt.Fprintf(out, "path %-18s service=%q kind=%s ref=%q source_path=%q target_path=%q expected=%s source=%s target=%s\n", item.Status, item.Dependency.Service, item.Dependency.Kind, item.Dependency.Reference, item.Dependency.Path, item.TargetPath, item.Expected, item.Source, item.Target); err != nil {
 			return err
 		}
 		if err := writePathHint(out, item.Hint); err != nil {

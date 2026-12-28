@@ -70,7 +70,7 @@ func TestMalformedBuildInputs(t *testing.T) {
 func TestMoveRules(t *testing.T) {
 	s := Snapshot{Phase: "source", Version: 1}
 	for i, p := range []string{"/app", "/app/data", "/app/config/settings", "/app/config/other", "/app2", "/existing", "/app/data"} {
-		s.Entries = append(s.Entries, Entry{Dependency: dependency("app", "bind", string(rune('a'+i)), p), Expected: "directory", Source: Observation{"observed", "directory"}})
+		s.Entries = append(s.Entries, Entry{Dependency: dependency("app", "bind", string(rune('a'+i)), p), Expected: "directory", Source: Observation{State: "observed", Type: "directory"}})
 	}
 	exact := map[string]string{"/app/config/settings": "/etc/settings"}
 	m, err := ExpandMoves(s, exact, []string{"/app=/srv", "/app/config=/custom", "/existing=/app"})

@@ -2,7 +2,21 @@ package carry
 
 // Only fixed guidance is returned: never echo command output, file values or
 // untrusted metadata into a shell command.
-func pathHint(status string, obs Observation) string {
+func pathHint(status string, d Dependency, obs Observation) string {
+	if d.Kind == "device" {
+		switch status {
+		case "target_missing":
+			return "Check that the device and driver are available on the destination host; use --move or --path-map if its path changed."
+		case "device_mismatch":
+			return "The device major:minor numbers differ. Check the mapping and driver; numbering can change between hosts. Verify hardware identity separately."
+		case "type_mismatch":
+			return "Check the destination path and its parents. The same kind of device node (character or block) is required."
+		case "source_unverified":
+			if obs.State == "observed" || obs.State == "missing" || obs.State == "special" {
+				return "Check the source device and driver. Only individual character or block nodes are checked, not directories of devices."
+			}
+		}
+	}
 	switch status {
 	case "excluded":
 		return "Review separately: this reference is outside host path checks."

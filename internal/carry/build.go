@@ -10,9 +10,6 @@ import (
 	"strings"
 )
 
-// Build inputs matter only when rebuilding. They are not runtime requirements.
-type ComposeOptions struct{ IncludeBuild bool }
-
 var errBuildInput = errors.New("invalid build input: use rendered absolute Linux contexts and a local Dockerfile or dockerfile_inline")
 
 // Keep remote locations, inline definitions, build arguments and context names

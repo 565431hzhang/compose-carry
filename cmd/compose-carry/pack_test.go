@@ -23,7 +23,7 @@ func probeResponse(t *testing.T, stdin io.Reader, args []string) ([]byte, string
 		t.Fatal("expected isolated capability probe", args)
 	}
 	data, err := io.ReadAll(stdin)
-	if err != nil || string(data) != probeProject {
+	if err != nil || (string(data) != probeProject && string(data) != probeWatchProject) {
 		t.Fatal(err)
 	}
 	dir := args[4]
@@ -70,7 +70,7 @@ func TestPackFlagsAndProbe(t *testing.T) {
 			t.Fatal(args)
 		}
 		return []byte(`{"services":{}}`), nil
-	})
+	}, false)
 	if err != nil || calls != 2 || string(got) != `{"services":{}}` {
 		t.Fatal(calls, err)
 	}
@@ -89,7 +89,7 @@ func TestPackStopsOnUnsupportedRenderer(t *testing.T) {
 		{"", carry.QueryCommandNotFound, "Docker CLI"}, {"", carry.QueryTimeout, "timed out"}, {"", carry.QueryOutputLimit, "16 MiB"}, {"private-partial", errors.New("private-info"), "config failed"},
 	} {
 		calls := 0
-		result, err := (composeFlags{}).render(func(context.Context, io.Reader, ...string) ([]byte, error) { calls++; return []byte(tc.data), tc.err })
+		result, err := (composeFlags{}).render(func(context.Context, io.Reader, ...string) ([]byte, error) { calls++; return []byte(tc.data), tc.err }, false)
 		if calls != 1 || result != nil || err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private-") {
 			t.Fatal(calls, err)
 		}
@@ -108,6 +108,32 @@ func TestPackStopsOnUnsupportedRenderer(t *testing.T) {
 		stderr.Reset()
 		if run([]string{"pack", "-f", "test.yaml"}, &out, &stderr) != 2 || !strings.Contains(stderr.String(), "requires Linux") {
 			t.Fatal(stderr.String())
+		}
+	}
+}
+
+func TestPackProbeRejectsLostInputs(t *testing.T) {
+	for _, watch := range []bool{false, true} {
+		calls := 0
+		_, err := (composeFlags{}).render(func(_ context.Context, stdin io.Reader, args ...string) ([]byte, error) {
+			calls++
+			if calls != 1 {
+				t.Fatal("rendered project after incomplete probe")
+			}
+			data, _ := probeResponse(t, stdin, args)
+			if watch {
+				if !bytes.Contains(data, []byte(`"develop"`)) {
+					t.Fatal("missing watch probe")
+				}
+				return bytes.Replace(data, []byte(`"develop"`), []byte(`"ignored"`), 1), nil
+			}
+			if bytes.Contains(data, []byte(`"develop"`)) {
+				t.Fatal("unexpected watch probe")
+			}
+			return bytes.Replace(data, []byte(`"devices"`), []byte(`"ignored"`), 1), nil
+		}, watch)
+		if calls != 1 || err == nil || !strings.Contains(err.Error(), "upgrade Compose") {
+			t.Fatal(calls, err)
 		}
 	}
 }

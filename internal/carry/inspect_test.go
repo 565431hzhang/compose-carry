@@ -9,9 +9,9 @@ import (
 func TestInspectBundle(t *testing.T) {
 	b := bundleFixture()
 	b.Paths.Entries = append(b.Paths.Entries,
-		Entry{Dependency: dependency("app", "named_bind", "db", "/srv/db"), Expected: "directory", Source: Observation{"observed", "file"}},
-		Entry{Dependency: dependency("worker", "secret", "auth", "/srv/auth"), Expected: "file", Source: Observation{"missing", "unknown"}},
-		Entry{Dependency: dependency("app", "excluded", "tmpfs", ""), Expected: "unknown", Source: Observation{"excluded", "unknown"}},
+		Entry{Dependency: dependency("app", "named_bind", "db", "/srv/db"), Expected: "directory", Source: Observation{State: "observed", Type: "file"}},
+		Entry{Dependency: dependency("worker", "secret", "auth", "/srv/auth"), Expected: "file", Source: Observation{State: "missing", Type: "unknown"}},
+		Entry{Dependency: dependency("app", "excluded", "tmpfs", ""), Expected: "unknown", Source: Observation{State: "excluded", Type: "unknown"}},
 	)
 	b.Resources.Resources[1].Name = "${NETWORK}"
 	before, _ := json.Marshal(b)

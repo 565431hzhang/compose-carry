@@ -220,17 +220,23 @@ func serviceFile(field string, raw json.RawMessage) (kind, path string, err erro
 	return kind, path, nil
 }
 
+// Build and development inputs are independent of normal runtime checks.
+type ComposeOptions struct {
+	IncludeBuild bool
+	IncludeWatch bool
+}
+
 func ParseCompose(data []byte) ([]Dependency, error) {
 	return ComposeOptions{}.ParseCompose(data)
 }
 
 func (opts ComposeOptions) ParseCompose(data []byte) ([]Dependency, error) {
 	deps, err := opts.parseCompose(data)
-	if errors.Is(err, errBuildInput) {
-		return nil, errBuildInput
-	}
-	if errors.Is(err, errNamedBindDevice) {
-		return nil, errNamedBindDevice
+	// Only these fixed diagnostics may cross the boundary from rendered
+	// input. Never echo values or raw decoder errors.
+	switch err {
+	case errBuildInput, errNamedBindDevice, errDevice, errWatch:
+		return nil, err
 	}
 	if err != nil {
 		return nil, errors.New("invalid Compose JSON; use docker compose config --no-env-resolution --format json and check service dependency definitions")
@@ -310,6 +316,24 @@ func (opts ComposeOptions) parseCompose(data []byte) ([]Dependency, error) {
 				}
 				deps = append(deps, dependency(service, kind, fmt.Sprintf("%s[%d]", field, i), path))
 			}
+		}
+		mappings, err := array(svc, "devices")
+		if err != nil {
+			return nil, errDevice
+		}
+		for i, raw := range mappings {
+			d, err := deviceDependency(service, i, raw)
+			if err != nil {
+				return nil, err
+			}
+			deps = append(deps, d)
+		}
+		if raw, ok := svc["develop"]; ok && opts.IncludeWatch {
+			paths, err := watchPaths(service, raw)
+			if err != nil {
+				return nil, err
+			}
+			deps = append(deps, paths...)
 		}
 		mounts, err := array(svc, "volumes")
 		if err != nil {

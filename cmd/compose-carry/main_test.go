@@ -107,14 +107,14 @@ func TestCompareOptions(t *testing.T) {
 				if state == "excluded" {
 					kind = "volume"
 				}
-				deps, err := carry.ParseCompose([]byte(fmt.Sprintf(`{"services":{"app":{"volumes":[{"type":%q,"source":"/srv/data","target":%q}]}}}`, kind, fmt.Sprintf("/mount%d", i))))
+				deps, err := carry.ParseCompose([]byte(fmt.Sprintf(`{"services":{"app":{"volumes":[{"type":%q,"source":"/srv/data%d","target":"/mount%d"}]}}}`, kind, i, i)))
 				if err != nil {
 					t.Fatal(err)
 				}
 				observed := carry.Observation{State: "observed", Type: "directory"}
 				e := carry.Entry{Dependency: deps[0], Expected: "directory", Source: observed}
 				to := observed
-				p := "/destination/data"
+				p := fmt.Sprintf("/destination/data%d", i)
 				switch state {
 				case "target_missing":
 					to = carry.Observation{State: "missing", Type: "unknown"}
@@ -187,7 +187,7 @@ func TestCompareOptions(t *testing.T) {
 								if only && r.Status == "matched" {
 									t.Fatal("matched result not hidden")
 								}
-								if r.Status != "excluded" && (r.TargetPath != "/destination/data" || r.Dependency.Path != "/srv/data") {
+								if r.Status != "excluded" && (!strings.HasPrefix(r.Dependency.Path, "/srv/data") || r.TargetPath != "/destination"+strings.TrimPrefix(r.Dependency.Path, "/srv")) {
 									t.Fatal("lost mapping")
 								}
 							}

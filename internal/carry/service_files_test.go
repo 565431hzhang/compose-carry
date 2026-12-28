@@ -62,9 +62,9 @@ func TestInvalidServiceFiles(t *testing.T) {
 }
 
 func TestServiceFileComparison(t *testing.T) {
-	file, dir := Observation{"observed", "file"}, Observation{"observed", "directory"}
-	missing, denied := Observation{"missing", "unknown"}, Observation{"permission_denied", "unknown"}
-	link := Observation{"symlink", "unknown"}
+	file, dir := Observation{State: "observed", Type: "file"}, Observation{State: "observed", Type: "directory"}
+	missing, denied := Observation{State: "missing", Type: "unknown"}, Observation{State: "permission_denied", Type: "unknown"}
+	link := Observation{State: "symlink", Type: "unknown"}
 	for _, tc := range []struct {
 		kind             string
 		source, target   Observation
@@ -85,7 +85,7 @@ func TestServiceFileComparison(t *testing.T) {
 		{"optional_env_file", missing, dir, "absent", "target_unexpected"},
 		{"optional_env_file", missing, link, "absent", "target_unverified"},
 		{"optional_env_file", missing, denied, "absent", "target_unverified"},
-		{"optional_env_file", missing, Observation{"not_directory", "unknown"}, "absent", "type_mismatch"},
+		{"optional_env_file", missing, Observation{State: "not_directory", Type: "unknown"}, "absent", "type_mismatch"},
 	} {
 		d := dependency("app", tc.kind, strings.TrimPrefix(tc.kind, "optional_")+"[0]", "/srv/input")
 		e := Entry{Dependency: d, Expected: tc.expected, Source: tc.source}

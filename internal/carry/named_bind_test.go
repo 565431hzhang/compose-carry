@@ -74,15 +74,15 @@ func TestInvalidNamedBindDevice(t *testing.T) {
 
 func TestNamedBindDirectoryRequired(t *testing.T) {
 	dep := dependency("app", "named_bind", "volumes[0]:/db (volume:data)", "/srv/db")
-	dir, file := Observation{"observed", "directory"}, Observation{"observed", "file"}
+	dir, file := Observation{State: "observed", Type: "directory"}, Observation{State: "observed", Type: "file"}
 	for _, tc := range []struct {
 		source, target Observation
 		status         string
 	}{
 		{dir, dir, "matched"}, {dir, file, "type_mismatch"},
-		{file, file, "source_unverified"}, {Observation{"missing", "unknown"}, dir, "source_unverified"},
-		{dir, Observation{"symlink", "unknown"}, "target_unverified"},
-		{dir, Observation{"missing", "unknown"}, "target_missing"},
+		{file, file, "source_unverified"}, {Observation{State: "missing", Type: "unknown"}, dir, "source_unverified"},
+		{dir, Observation{State: "symlink", Type: "unknown"}, "target_unverified"},
+		{dir, Observation{State: "missing", Type: "unknown"}, "target_missing"},
 	} {
 		e := Entry{Dependency: dep, Expected: "directory", Source: tc.source}
 		source := Snapshot{Version: Version, Phase: "source", Entries: []Entry{e}}

@@ -59,7 +59,7 @@ func InspectBundle(b Bundle, paths map[string]string, mapping ResourceMap) (Insp
 			p.Status = "source_ok"
 			view.Summary.SourceOK++
 		}
-		p.Hint = pathHint(p.Status, p.Source)
+		p.Hint = pathHint(p.Status, p.Dependency, p.Source)
 		view.Paths = append(view.Paths, p)
 	}
 	view.Summary.ExternalResources = len(b.Resources.Resources)

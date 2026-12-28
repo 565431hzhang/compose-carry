@@ -21,11 +21,23 @@ func (cache observations) observe(d Dependency) Observation {
 	if !validPath(d.Path) {
 		return Observation{State: "invalid_path", Type: "unknown"}
 	}
-	if saved, ok := cache[d.Path]; ok {
-		return saved
+	o, ok := cache[d.Path]
+	if !ok {
+		o = inspectPath(d.Path)
+		cache[d.Path] = o
 	}
-	o := inspectPath(d.Path)
-	cache[d.Path] = o
+	// Cache the raw stat result. An ordinary bind or file sharing a device
+	// path must still see an unsupported special file, in either scan order.
+	if d.Kind != "device" {
+		return o.regularPath()
+	}
+	return o
+}
+
+func (o Observation) regularPath() Observation {
+	if o.isDevice() {
+		return Observation{State: "special", Type: "unknown"}
+	}
 	return o
 }
 

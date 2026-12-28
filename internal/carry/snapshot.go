@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strconv"
+	"strings"
 )
 
 const Version = 1
@@ -14,8 +16,35 @@ const MappedVersion = 2
 const MaxInputBytes = 16 << 20
 
 type Observation struct {
-	State string `json:"state"`
-	Type  string `json:"type"`
+	State        string `json:"state"`
+	Type         string `json:"type"`
+	DeviceNumber string `json:"device_number,omitempty"`
+}
+
+func (o Observation) isDevice() bool {
+	return o.Type == "char_device" || o.Type == "block_device"
+}
+
+func (o Observation) String() string {
+	s := o.State + "/" + o.Type
+	if o.DeviceNumber != "" {
+		s += "(" + o.DeviceNumber + ")"
+	}
+	return s
+}
+
+// A canonical Linux major:minor pair. Use the same validation for offline
+// readers on other platforms, regardless of their native dev_t layout.
+func validDeviceNumber(number string) bool {
+	major, minor, ok := strings.Cut(number, ":")
+	if !ok {
+		return false
+	}
+	valid := func(part string, bits int) bool {
+		n, err := strconv.ParseUint(part, 10, bits)
+		return err == nil && strconv.FormatUint(n, 10) == part
+	}
+	return valid(major, 12) && valid(minor, 20)
 }
 
 type Entry struct {
@@ -58,7 +87,12 @@ func expectedType(d Dependency, o Observation) string {
 			return "absent"
 		}
 		return "file"
-	case "bind":
+	case "device":
+		if o.State == "observed" && o.isDevice() {
+			return o.Type
+		}
+		return "device"
+	case "bind", "watch":
 		if o.State == "observed" {
 			return o.Type
 		}
@@ -67,6 +101,12 @@ func expectedType(d Dependency, o Observation) string {
 }
 
 func validObservation(o Observation, d Dependency) bool {
+	if o.isDevice() {
+		return d.Kind == "device" && validPath(d.Path) && o.State == "observed" && validDeviceNumber(o.DeviceNumber)
+	}
+	if o.DeviceNumber != "" {
+		return false
+	}
 	if d.Kind == "excluded" {
 		return o == (Observation{State: "excluded", Type: "unknown"})
 	}
@@ -82,6 +122,36 @@ func validObservation(o Observation, d Dependency) bool {
 	return false
 }
 
+// A scan observes each path once. All references must agree on its ordinary
+// projection; device declarations must agree on the full metadata as well.
+type evidenceSet struct {
+	paths, devices observations
+}
+
+func (seen *evidenceSet) add(d Dependency, o Observation) bool {
+	if d.Kind == "excluded" {
+		return true
+	}
+	if seen.paths == nil {
+		seen.paths = observations{}
+	}
+	regular := o.regularPath()
+	if prior, ok := seen.paths[d.Path]; ok && prior != regular {
+		return false
+	}
+	seen.paths[d.Path] = regular
+	if d.Kind == "device" {
+		if seen.devices == nil {
+			seen.devices = observations{}
+		}
+		if prior, ok := seen.devices[d.Path]; ok && prior != o {
+			return false
+		}
+		seen.devices[d.Path] = o
+	}
+	return true
+}
+
 func (s Snapshot) Validate() error {
 	invalid := errors.New("invalid snapshot structure or state")
 	if (s.Version != Version && s.Version != MappedVersion) || (s.Phase != "source" && s.Phase != "target") || s.Entries == nil {
@@ -91,6 +161,7 @@ func (s Snapshot) Validate() error {
 		return invalid
 	}
 	seen := map[string]bool{}
+	var sources, targets evidenceSet
 	var assignments pathAssignments
 	if s.Version == MappedVersion {
 		assignments = newAssignments()
@@ -102,7 +173,7 @@ func (s Snapshot) Validate() error {
 		}
 		seen[d.ID] = true
 		switch d.Kind {
-		case "named_bind", "build_context", "dockerfile":
+		case "named_bind", "build_context", "dockerfile", "device", "watch":
 			if !validPath(d.Path) {
 				return invalid
 			}
@@ -117,7 +188,7 @@ func (s Snapshot) Validate() error {
 		default:
 			return invalid
 		}
-		if !validObservation(e.Source, d) || e.Expected != expectedType(d, e.Source) {
+		if !validObservation(e.Source, d) || e.Expected != expectedType(d, e.Source) || !sources.add(d, e.Source) {
 			return invalid
 		}
 		if s.Version == Version && e.TargetPath != nil {
@@ -141,8 +212,11 @@ func (s Snapshot) Validate() error {
 		if s.Phase == "source" && e.Target != nil {
 			return invalid
 		}
-		if s.Phase == "target" && (e.Target == nil || !validObservation(*e.Target, e.targetDependency())) {
-			return invalid
+		if s.Phase == "target" {
+			dest := e.targetDependency()
+			if e.Target == nil || !validObservation(*e.Target, dest) || !targets.add(dest, *e.Target) {
+				return invalid
+			}
 		}
 	}
 	return nil
@@ -207,6 +281,19 @@ func exactKeys(raw json.RawMessage, keys ...string) (map[string]json.RawMessage,
 	return obj, true
 }
 
+func observationKeys(raw json.RawMessage) bool {
+	obj, err := object(raw)
+	if err != nil || obj["state"] == nil || obj["type"] == nil {
+		return false
+	}
+	if len(obj) == 2 {
+		return true
+	}
+	// Empty strings and null cannot stand in for an omitted optional field.
+	_, err = text(obj, "device_number", true)
+	return len(obj) == 3 && err == nil
+}
+
 func snapshotKeys(data []byte) bool {
 	root, ok := exactKeys(data, "version", "phase", "entries")
 	if !ok {
@@ -229,14 +316,15 @@ func snapshotKeys(data []byte) bool {
 		if !ok {
 			return false
 		}
-		if _, ok = exactKeys(e["dependency"], "id", "service", "kind", "reference", "path"); !ok {
+		dep, ok := exactKeys(e["dependency"], "id", "service", "kind", "reference", "path")
+		if !ok || bytes.Equal(bytes.TrimSpace(dep["path"]), []byte("null")) {
 			return false
 		}
-		if _, ok = exactKeys(e["source"], "state", "type"); !ok {
+		if !observationKeys(e["source"]) {
 			return false
 		}
 		if !bytes.Equal(bytes.TrimSpace(e["target"]), []byte("null")) {
-			if _, ok = exactKeys(e["target"], "state", "type"); !ok {
+			if !observationKeys(e["target"]) {
 				return false
 			}
 		}

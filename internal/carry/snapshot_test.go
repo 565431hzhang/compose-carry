@@ -22,14 +22,14 @@ func TestCompareStates(t *testing.T) {
 		kind, status   string
 		code           int
 	}{
-		{Observation{"observed", "directory"}, Observation{"observed", "directory"}, "bind", "matched", 0},
-		{Observation{"observed", "directory"}, Observation{"missing", "unknown"}, "bind", "target_missing", 1},
-		{Observation{"observed", "directory"}, Observation{"observed", "file"}, "bind", "type_mismatch", 1},
-		{Observation{"observed", "directory"}, Observation{"not_directory", "unknown"}, "bind", "type_mismatch", 1},
-		{Observation{"observed", "file"}, Observation{"symlink", "unknown"}, "bind", "target_unverified", 1},
-		{Observation{"missing", "unknown"}, Observation{"observed", "file"}, "bind", "source_unverified", 1},
-		{Observation{"observed", "directory"}, Observation{"observed", "file"}, "config", "source_unverified", 1},
-		{Observation{"observed", "file"}, Observation{"permission_denied", "unknown"}, "secret", "target_unverified", 1},
+		{Observation{State: "observed", Type: "directory"}, Observation{State: "observed", Type: "directory"}, "bind", "matched", 0},
+		{Observation{State: "observed", Type: "directory"}, Observation{State: "missing", Type: "unknown"}, "bind", "target_missing", 1},
+		{Observation{State: "observed", Type: "directory"}, Observation{State: "observed", Type: "file"}, "bind", "type_mismatch", 1},
+		{Observation{State: "observed", Type: "directory"}, Observation{State: "not_directory", Type: "unknown"}, "bind", "type_mismatch", 1},
+		{Observation{State: "observed", Type: "file"}, Observation{State: "symlink", Type: "unknown"}, "bind", "target_unverified", 1},
+		{Observation{State: "missing", Type: "unknown"}, Observation{State: "observed", Type: "file"}, "bind", "source_unverified", 1},
+		{Observation{State: "observed", Type: "directory"}, Observation{State: "observed", Type: "file"}, "config", "source_unverified", 1},
+		{Observation{State: "observed", Type: "file"}, Observation{State: "permission_denied", Type: "unknown"}, "secret", "target_unverified", 1},
 	}
 	for _, c := range cases {
 		t.Run(c.status+"/"+c.kind+"/"+c.target.State, func(t *testing.T) {
@@ -74,12 +74,12 @@ func TestRejectMismatchedSnapshots(t *testing.T) {
 		func(s *Snapshot) { s.Entries[0].Dependency = dependency("other", "bind", "ref", "/srv/data") },
 		func(s *Snapshot) { s.Entries[0].Expected = "file" },
 		func(s *Snapshot) {
-			s.Entries[0].Source = Observation{"observed", "file"}
+			s.Entries[0].Source = Observation{State: "observed", Type: "file"}
 			s.Entries[0].Expected = "file"
 		},
 		func(s *Snapshot) { s.Entries[0].Target = nil },
-		func(s *Snapshot) { s.Entries[0].Target = &Observation{"matched", "file"} },
-		func(s *Snapshot) { s.Entries[0].Target = &Observation{"missing", "file"} },
+		func(s *Snapshot) { s.Entries[0].Target = &Observation{State: "matched", Type: "file"} },
+		func(s *Snapshot) { s.Entries[0].Target = &Observation{State: "missing", Type: "file"} },
 	}
 	for i, change := range changes {
 		s, d := fixtures()
@@ -98,7 +98,7 @@ func TestEmptyAndExcluded(t *testing.T) {
 		if err != nil || r.ExitCode != 1 || r.Checked != 0 || r.Excluded != i || r.Summary != (Summary{Excluded: i}) {
 			t.Fatalf("%+v %v", r, err)
 		}
-		o := Observation{"excluded", "unknown"}
+		o := Observation{State: "excluded", Type: "unknown"}
 		e := Entry{Dependency: dependency("app", "excluded", "volumes[0]:/db", ""), Expected: "unknown", Source: o}
 		s.Entries = append(s.Entries, e)
 		e.Target = &o
@@ -187,10 +187,10 @@ func TestPathValidation(t *testing.T) {
 			t.Errorf("accepted path %q", p)
 		}
 		d := dependency("app", "bind", "ref", p)
-		if !validObservation(Observation{"invalid_path", "unknown"}, d) {
+		if !validObservation(Observation{State: "invalid_path", Type: "unknown"}, d) {
 			t.Fatal("invalid path not representable")
 		}
-		if validObservation(Observation{"observed", "file"}, d) {
+		if validObservation(Observation{State: "observed", Type: "file"}, d) {
 			t.Fatal("invalid path falsely observed")
 		}
 	}
@@ -242,7 +242,7 @@ func TestMappedSnapshots(t *testing.T) {
 			t.Errorf("accepted invalid mapped snapshot %s", input)
 		}
 	}
-	s.Entries[0].Source = Observation{"missing", "unknown"}
+	s.Entries[0].Source = Observation{State: "missing", Type: "unknown"}
 	s.Entries[0].Expected = "unknown"
 	target.Entries[0].Source = s.Entries[0].Source
 	target.Entries[0].Expected = s.Entries[0].Expected
@@ -250,7 +250,7 @@ func TestMappedSnapshots(t *testing.T) {
 	if err != nil || r.Results[0].Status != "source_unverified" || r.ExitCode != 1 {
 		t.Fatal(r, err)
 	}
-	target.Entries[0].Source = Observation{"permission_denied", "unknown"}
+	target.Entries[0].Source = Observation{State: "permission_denied", Type: "unknown"}
 	if _, err := Compare(s, target); err == nil {
 		t.Fatal("accepted altered source evidence")
 	}
@@ -271,4 +271,64 @@ func FuzzParseCompose(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestConsistentSharedEvidence(t *testing.T) {
+	file := Observation{State: "observed", Type: "file"}
+	dir := Observation{State: "observed", Type: "directory"}
+	missing := Observation{State: "missing", Type: "unknown"}
+	a := Entry{Dependency: dependency("app", "bind", "volumes[0]", "/shared"), Source: file, Expected: "file"}
+	b := Entry{Dependency: dependency("worker", "optional_env_file", "env_file[0]", "/shared"), Source: file, Expected: "file"}
+	s := Snapshot{Version: Version, Phase: "source", Entries: []Entry{a, b}}
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	s.Entries[1].Source, s.Entries[1].Expected = missing, "absent"
+	if s.Validate() == nil {
+		t.Fatal("accepted both absent and present at the same source path")
+	}
+	s.Entries[1] = b
+	s.Entries[0].Source, s.Entries[0].Expected = dir, "directory"
+	if s.Validate() == nil {
+		t.Fatal("accepted file and directory at the same source path")
+	}
+	s.Entries[0] = a
+	s.Phase = "target"
+	s.Entries[0].Target, s.Entries[1].Target = &file, &dir
+	for _, version := range []int{Version, MappedVersion} {
+		s.Version = version
+		if version == MappedVersion {
+			mapped := "/new/shared"
+			s.Entries[0].TargetPath, s.Entries[1].TargetPath = &mapped, &mapped
+		}
+		s.Entries[1].Target = &dir
+		if s.Validate() == nil {
+			t.Fatal("accepted contradictory target evidence", version)
+		}
+		s.Entries[1].Target = &file
+		if err := s.Validate(); err != nil {
+			t.Fatal(version, err)
+		}
+	}
+	node := Observation{State: "observed", Type: "char_device", DeviceNumber: "1:3"}
+	a = Entry{Dependency: dependency("app", "device", "devices[0]", "/dev/null"), Source: node, Expected: node.Type}
+	b = a
+	b.Dependency = dependency("worker", "device", "devices[0]", "/dev/null")
+	b.Source.DeviceNumber = "1:5"
+	s = Snapshot{Version: Version, Phase: "source", Entries: []Entry{a, b}}
+	if s.Validate() == nil {
+		t.Fatal("accepted two device numbers at one path")
+	}
+	s.Entries[1] = Entry{Dependency: dependency("worker", "bind", "volumes[0]", "/dev/null"), Source: Observation{State: "special", Type: "unknown"}, Expected: "unknown"}
+	if err := s.Validate(); err != nil {
+		t.Fatal("valid special-file projection", err)
+	}
+}
+
+func TestExcludedPathMustBeString(t *testing.T) {
+	e := Entry{Dependency: dependency("app", "excluded", "volumes[0]", ""), Expected: "unknown", Source: Observation{State: "excluded", Type: "unknown"}}
+	data, _ := json.Marshal(Snapshot{Version: Version, Phase: "source", Entries: []Entry{e}})
+	if _, err := DecodeSnapshot([]byte(strings.Replace(string(data), `"path":""`, `"path":null`, 1))); err == nil {
+		t.Fatal("accepted null instead of an empty string")
+	}
 }

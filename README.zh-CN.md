@@ -4,7 +4,7 @@
 
 [English](README.md)
 
-在源机生成一份 `carry.json`，带到目标机核对。报告按服务列出缺失的目录和文件、类型不符的路径，以及指定 Docker 环境中缺少的外部卷和网络。数据搬运和内容校验仍交给原有工具。
+在源机生成一份 `carry.json`，带到目标机核对。报告按服务列出缺失的目录、文件和设备节点、类型不符的路径，以及指定 Docker 环境中缺少的外部卷和网络。数据搬运和内容校验仍交给原有工具。
 
 ## 快速上手：一个检查包，两条命令（Linux）
 
@@ -38,14 +38,26 @@ check 只有在至少存在一项范围内依赖且全部通过时返回 `0`；�
 | 整个项目目录改名 | `./compose-carry check --move /srv/app=/mnt/app` |
 | 在传输前离线预览 | `./compose-carry inspect --move /srv/app=/mnt/app` |
 | 目标机重新构建 | `./compose-carry pack --include-build` |
+| 迁移使用 Compose Watch 的开发环境 | `./compose-carry pack --include-watch` |
 | 要求两个环境文件、一个标签文件 | `./compose-carry pack --expect-env-files 2 --expect-label-files 1` |
 | 不接受缺口或排除项 | 源端 `pack --strict`；目标端 `check --fail-on-excluded` |
 
 `-f`（或 `--file`）、`--env-file`、`--profile` 可以重复；`-p` 指定项目名，`--project-directory` 指定项目目录。保持与实际部署的环境和选项一致。路径问题在文本和 JSON 结果中有 `hint` 提示；工具不会替你复制、创建或删除依赖。
 
-`pack` 先用私有临时目录中的空文件验证 Compose 是否保留 `env_file`、可选标记和 `label_file`，再调用 `docker compose config`，在内存中处理 JSON。它不启动服务、不构建镜像、不保存渲染结果。仅在可信项目和 CLI 环境中使用：Compose 会读取配置、变量和引用文件，远程引用可能联网。探测和渲染共用 60 秒时限，单次标准输出上限 16 MiB；原始诊断不会原样打印。
+`pack` 先用私有临时目录中的空文件验证 Compose 是否保留 `env_file`、可选标记、`label_file`、`devices` 和按需启用的 `develop.watch` 路径，再调用 `docker compose config`，在内存中处理 JSON。它不启动服务、不构建镜像、不保存渲染结果。仅在可信项目和 CLI 环境中使用：Compose 会读取配置、变量和引用文件，远程引用可能联网。探测和渲染共用 60 秒时限，单次标准输出上限 16 MiB；原始诊断不会原样打印。
 
 `pack` 和 `export` 支持相同的检查选项。`--expect-env-files`（含可选项）和 `--expect-label-files` 按引用次数严格匹配，可单独指定，包括 `0`。数量不符返回 `2` 且不写包。计数相同不保证路径正确。`--strict` 遇到源端未验证、排除项、未解析的资源名或无检查项时返回 `1` 且不写包。外部卷在路径栏仍属排除项；严格导出不会查询目标 Docker。省略 `--strict` 可导出诊断包。
+
+### 宿主机设备与开发路径（v1.0.0 后新增）
+
+两端请使用同一版新源码构建的程序，并重新导出。v1.0.0 不收集这两类依赖，也无法读取带 `device` 或 `watch` 的新条目。新版仍可读取证据一致的旧检查包和快照。
+
+例如 `devices: ["/dev/video0:/dev/camera:rw"]`，正常运行 `pack` → `check` 即可核对宿主机的 **`/dev/video0`**，不会把容器内的 `/dev/camera` 当作宿主机依赖。`inspect` 可预览设备和目标路径；`--move`、`--path-map` 只调整检查位置，不修改 Compose，也不放宽匹配条件。宿主机路径须为规范的 Linux 绝对路径。`vendor.example/gpu=all` 等 CDI 选择器列为排除项，不保留选择器内容；`deploy` 下的 GPU 预留不当作主机路径。
+
+- `device` 要求单个字符或块设备节点。源端普通文件、目录均为 `source_unverified`，不递归检查设备目录。目标端缺失为 `target_missing`，类型不同为 `type_mismatch`。
+- 同类节点的 `device_number`（主设备号:次设备号）不同时，报告 `device_mismatch` 并返回 `1`。例如 `/dev/null`（`1:3`）与 `/dev/zero`（`1:5`）虽都是字符设备，仍不匹配。编号可能因主机不同而变化，也可能被复用，**相同编号不能证明是同一硬件**。扫描只读取元数据，不进行设备读写，不验证驱动、权限或功能。
+
+若使用 `docker compose watch`，为 `pack`、`export` 或 `source` 加 `--include-watch`，可与 `--include-build` 独立使用。逐条核对 `develop.watch[].path` 的文件或目录类型，支持路径映射。请提供渲染后的规范 Linux 绝对路径。不递归扫描、不同步文件，不保存容器目标、过滤规则或执行命令。默认的生产迁移不要求这些开发路径。
 
 ### 在目标机重新构建
 
@@ -220,10 +232,11 @@ docker compose config --no-env-resolution --format json > compose.json
 
 | 状态 | 含义 |
 | --- | --- |
-| `matched` | 文件或目录类型符合预期，或可选环境文件两端均缺失；不验证内容和权限 |
+| `matched` | 路径类型符合预期（设备节点还须主次设备号一致），或可选环境文件两端均缺失；不验证内容和权限 |
 | `target_missing` | 源机存在的路径在目标机缺失 |
 | `target_unexpected` | 源机缺失的可选环境文件在目标机对应位置出现文件或目录 |
 | `type_mismatch` | 目标路径或其祖先类型不符 |
+| `device_mismatch` | 字符或块设备类型相同，但主次设备号不同 |
 | `source_unverified` | 源机无法建立有效基准，目标机存在也不能算通过 |
 | `target_unverified` | 目标机存在符号链接、权限限制或其他无法确定的情况 |
 | `excluded` | 不在本版核对范围，不计为已验证 |
@@ -237,7 +250,7 @@ JSON 报告包含核对范围、范围内条目数、排除条目数、退出码
 ./compose-carry compare --source source.json --target target.json --only-problems --fail-on-excluded --format json
 ```
 
-报告保留全量 `summary` 的六个基础计数：matched、target_missing、type_mismatch、source_unverified、target_unverified、excluded，零值也保留。源机缺失的可选环境文件在目标机出现时另加 `target_unexpected`。按依赖条目计数，不按唯一路径去重；`checked` 是范围内条目数，不是成功数。
+报告保留全量 `summary` 的六个基础计数：matched、target_missing、type_mismatch、source_unverified、target_unverified、excluded，零值也保留。源机缺失的可选环境文件在目标机出现时另加 `target_unexpected`。设备号不符时另加 `device_mismatch`。按依赖条目计数，不按唯一路径去重；`checked` 是范围内条目数，不是成功数。
 
 `--only-problems` 只隐藏 matched 行，排除项仍显示；全量汇总、计数和退出判定不受过滤影响。JSON 显式包含 `only_problems`、`fail_on_excluded`，过滤后的空 `results` 是 `[]`，不代表没有执行检查。文本先显示全量汇总，再列条目并说明显示数量。
 
@@ -348,8 +361,9 @@ JSON 成功写出时，`exit_code` 与进程退出码一致；输出故障仍返
 - 服务实际引用、非外部的本地目录型命名卷（`named_bind`）：要求 `device` 指向目录。
 - 服务实际引用的文件型 configs/secrets，要求普通文件；不检查未引用定义。
 - Compose 保留的服务 `env_file`、`label_file` 声明。源机缺失的可选环境文件在目标机也须缺失。
-- 路径本身及任意祖先含符号链接时均不跟随。特殊文件、元数据访问受限、源机必需路径缺失、相对或未解析路径均不能标为通过。
-- 快照严格校验版本、字段名、依赖 ID、重复项、状态组合、完整依赖集合及源机证据；不只比较两份文件的交集。
+- 服务声明的 `devices` 设备节点，以及按需包含的 `develop.watch` 本地路径。
+- 路径本身及任意祖先含符号链接时均不跟随。除显式声明的设备节点外，其他特殊文件、元数据访问受限、源机必需路径缺失、相对或未解析路径均不能标为通过。
+- 快照严格校验版本、字段名、依赖 ID、重复项、状态组合、共享路径的观察结果一致性、完整依赖集合及源机证据；不只比较两份文件的交集。
 
 普通命名卷、匿名卷、外部卷、NFS/CIFS、其他驱动或挂载类型以及非文件型配置和密钥均列为路径排除项。服务引用的外部卷和网络由 `check` 和 `resources` 单独核对。排除项不计为已验证。如需因排除项返回失败，可为 `check` 或 `compare` 指定 `--fail-on-excluded`。
 

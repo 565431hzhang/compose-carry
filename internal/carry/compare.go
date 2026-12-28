@@ -5,7 +5,7 @@ import (
 	"sort"
 )
 
-const Scope = "Host paths for direct binds, local named binds, service env/label files, file configs/secrets and any included build inputs: existence and type only. Contents, permissions and application readiness are not verified."
+const Scope = "Listed host paths: existence and type; device nodes also require matching major:minor. Contents, permissions, hardware identity and application readiness are not verified."
 
 type Result struct {
 	Dependency Dependency  `json:"dependency"`
@@ -22,6 +22,7 @@ type Summary struct {
 	TargetMissing    int `json:"target_missing"`
 	TargetUnexpected int `json:"target_unexpected,omitempty"`
 	TypeMismatch     int `json:"type_mismatch"`
+	DeviceMismatch   int `json:"device_mismatch,omitempty"`
 	SourceUnverified int `json:"source_unverified"`
 	TargetUnverified int `json:"target_unverified"`
 	Excluded         int `json:"excluded"`
@@ -53,6 +54,9 @@ func (e Entry) targetStatus() string {
 		}
 		if e.Target.Type != e.Expected {
 			return "type_mismatch"
+		}
+		if e.Dependency.Kind == "device" && e.Source.DeviceNumber != e.Target.DeviceNumber {
+			return "device_mismatch"
 		}
 		return "matched"
 	default:
@@ -94,7 +98,7 @@ func Compare(source, target Snapshot) (Report, error) {
 		if result.Status == "source_unverified" {
 			obs = result.Source
 		}
-		result.Hint = pathHint(result.Status, obs)
+		result.Hint = pathHint(result.Status, result.Dependency, obs)
 		switch result.Status {
 		case "matched":
 			report.Summary.Matched++
@@ -104,6 +108,8 @@ func Compare(source, target Snapshot) (Report, error) {
 			report.Summary.TargetUnexpected++
 		case "type_mismatch":
 			report.Summary.TypeMismatch++
+		case "device_mismatch":
+			report.Summary.DeviceMismatch++
 		case "source_unverified":
 			report.Summary.SourceUnverified++
 		case "target_unverified":

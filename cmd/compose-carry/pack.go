@@ -72,14 +72,24 @@ func (c composeFlags) args() []string {
 
 // Some plugins accept --no-env-resolution but silently flatten env_file or
 // label_file. Check the actual renderer, not a guessed minimum version.
-const probeProject = `{"services":{"probe":{"image":"busybox","env_file":["./probe.env",{"path":"./optional.env","required":false}],"label_file":["./probe.labels"]}}}`
+const probeStart = `{"services":{"probe":{"image":"busybox","env_file":["./probe.env",{"path":"./optional.env","required":false}],"label_file":["./probe.labels"],"devices":["/dev/null:/dev/carry-probe:r"]`
+const probeProject = probeStart + `}}}`
+const probeWatchProject = probeStart + `,"develop":{"watch":[{"action":"sync","path":"./probe.env","target":"/carry-probe"}]}}}}`
 
-func preservesFiles(data []byte, dir string) bool {
-	deps, err := carry.ParseCompose(data)
-	if err != nil || len(deps) != 3 {
+func preservesPaths(data []byte, dir string, watch bool) bool {
+	deps, err := (carry.ComposeOptions{IncludeWatch: watch}).ParseCompose(data)
+	want := map[string]string{
+		"env_file":          filepath.Join(dir, "probe.env"),
+		"optional_env_file": filepath.Join(dir, "optional.env"),
+		"label_file":        filepath.Join(dir, "probe.labels"),
+		"device":            "/dev/null",
+	}
+	if watch {
+		want["watch"] = want["env_file"]
+	}
+	if err != nil || len(deps) != len(want) {
 		return false
 	}
-	want := map[string]string{"env_file": filepath.Join(dir, "probe.env"), "optional_env_file": filepath.Join(dir, "optional.env"), "label_file": filepath.Join(dir, "probe.labels")}
 	for _, d := range deps {
 		if d.Service != "probe" || want[d.Kind] != d.Path || d.Path == "" {
 			return false
@@ -89,7 +99,7 @@ func preservesFiles(data []byte, dir string) bool {
 	return len(want) == 0
 }
 
-func (c composeFlags) render(run composeRunner) ([]byte, error) {
+func (c composeFlags) render(run composeRunner, watch bool) ([]byte, error) {
 	if strings.HasPrefix(c.directory, "-") || strings.HasPrefix(c.project, "-") {
 		return nil, errors.New("invalid Compose project options")
 	}
@@ -123,12 +133,16 @@ func (c composeFlags) render(run composeRunner) ([]byte, error) {
 			return nil, errors.New("cannot prepare Compose probe files")
 		}
 	}
-	probe, err := config(strings.NewReader(probeProject), "-p", "carry-render-probe", "--project-directory", dir, "--env-file", filepath.Join(dir, "probe.env"), "-f", "-")
+	project := probeProject
+	if watch {
+		project = probeWatchProject
+	}
+	probe, err := config(strings.NewReader(project), "-p", "carry-render-probe", "--project-directory", dir, "--env-file", filepath.Join(dir, "probe.env"), "-f", "-")
 	if err != nil {
 		return nil, fmt.Errorf("Compose capability check: %w", err)
 	}
-	if !preservesFiles(probe, dir) {
-		return nil, errors.New("Compose discarded or changed env_file/label_file declarations; upgrade Compose (tested with 5.8.1) or review rendered input and use export --config FILE")
+	if !preservesPaths(probe, dir, watch) {
+		return nil, errors.New("Compose discarded or changed service files, devices or requested watch paths; upgrade Compose (tested with 5.8.1) or review rendered input and use export --config FILE")
 	}
 	return config(nil, c.args()...)
 }
@@ -153,6 +167,11 @@ func expectCount(f *flag.FlagSet, name string, dest **int) {
 	})
 }
 
+func registerInputs(f *flag.FlagSet, opts *carry.ComposeOptions) {
+	f.BoolVar(&opts.IncludeBuild, "include-build", false, "include local build inputs")
+	f.BoolVar(&opts.IncludeWatch, "include-watch", false, "include local develop.watch paths")
+}
+
 func (o *exportOptions) register(f *flag.FlagSet, command string) {
 	if command == "pack" {
 		o.compose.register(f)
@@ -160,7 +179,7 @@ func (o *exportOptions) register(f *flag.FlagSet, command string) {
 		f.StringVar(&o.input, "config", "", "rendered Compose JSON")
 	}
 	f.StringVar(&o.output, "out", "carry.json", "new check bundle")
-	f.BoolVar(&o.opts.IncludeBuild, "include-build", false, "include local build inputs")
+	registerInputs(f, &o.opts)
 	f.BoolVar(&o.strict, "strict", false, "reject incomplete source observations")
 	expectCount(f, "expect-env-files", &o.expectedEnv)
 	expectCount(f, "expect-label-files", &o.expectedLabels)
@@ -171,7 +190,7 @@ func (o exportOptions) export(command string, out, errOut io.Writer, render comp
 	var data []byte
 	var err error
 	if command == "pack" {
-		data, err = o.compose.render(render)
+		data, err = o.compose.render(render, o.opts.IncludeWatch)
 	} else {
 		if o.input == "" {
 			return fail(errors.New("export requires --config FILE or --config -; use pack in a trusted Compose project"))
@@ -185,7 +204,7 @@ func (o exportOptions) export(command string, out, errOut io.Writer, render comp
 	if err != nil {
 		return fail(err)
 	}
-	var unverified, excluded, checked, envFiles, labelFiles, optionalAbsent int
+	var unverified, excluded, checked, envFiles, labelFiles, optionalAbsent, devices, watches int
 	for _, e := range b.Paths.Entries {
 		switch e.Dependency.Kind {
 		case "excluded":
@@ -198,6 +217,10 @@ func (o exportOptions) export(command string, out, errOut io.Writer, render comp
 			}
 		case "label_file":
 			labelFiles++
+		case "device":
+			devices++
+		case "watch":
+			watches++
 		}
 		checked++
 		if !e.SourceOK() {
@@ -229,7 +252,7 @@ func (o exportOptions) export(command string, out, errOut io.Writer, render comp
 	if err := carry.WriteBundle(o.output, b); err != nil {
 		return fail(err)
 	}
-	_, err = fmt.Fprintf(out, "Exported %q: paths=%d source_unverified=%d path_excluded=%d external_resources=%d (not queried) unresolved_names=%d.\nService file references: env_file=%d (optional_absent=%d) label_file=%d. Only paths retained by Compose are checked. Build inputs requested: %t.\nExport is not verification. Names and paths may be sensitive.\n", o.output, checked, unverified, excluded, len(b.Resources.Resources), unresolved, envFiles, optionalAbsent, labelFiles, o.opts.IncludeBuild)
+	_, err = fmt.Fprintf(out, "Exported %q: paths=%d source_unverified=%d path_excluded=%d external_resources=%d (not queried) unresolved_names=%d.\nService file references: env_file=%d (optional_absent=%d) label_file=%d. Host devices=%d. Only paths retained by Compose are checked. Build inputs requested: %t. Watch paths requested: %t (watch=%d).\nExport is not verification. Names and paths may be sensitive.\n", o.output, checked, unverified, excluded, len(b.Resources.Resources), unresolved, envFiles, optionalAbsent, labelFiles, devices, o.opts.IncludeBuild, o.opts.IncludeWatch, watches)
 	if err != nil {
 		return fail(errors.New("cannot write export summary; bundle was already written"))
 	}

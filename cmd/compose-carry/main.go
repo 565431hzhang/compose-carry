@@ -24,7 +24,7 @@ Recommended (Linux):
   Transfer carry.json between hosts. Optional inspect works offline on all platforms.
 
 Advanced commands:
-  compose-carry source --config compose.json [--include-build] --out source.json
+  compose-carry source --config compose.json [--include-build] [--include-watch] --out source.json
   compose-carry target --manifest source.json [--path-map paths.json] [--move OLD=NEW] --out target.json
   compose-carry compare --source source.json --target target.json --format text|json
     [--only-problems] [--fail-on-excluded]
@@ -37,6 +37,7 @@ Resources queries Docker (possibly remote) for external volume/network existence
 Compare options: --only-problems hides matched entries, not exclusions.
 --fail-on-excluded returns 1 for recorded exclusions, not uninventoried resources.
 
+Devices: check host nodes by type and major:minor. Add --include-watch for local develop.watch paths.
 Run source on the source Linux host and target on the target Linux host.
 Use --no-env-resolution to retain service env_file paths. Check that Compose kept the expected env_file and label_file references.
 All --config commands accept - for JSON on stdin (16 MiB maximum).
@@ -116,7 +117,7 @@ func run(args []string, out, errOut io.Writer) int {
 	var opts carry.ComposeOptions
 	switch args[0] {
 	case "source":
-		flags.BoolVar(&opts.IncludeBuild, "include-build", false, "include local build inputs")
+		registerInputs(flags, &opts)
 		flags.StringVar(&config, "config", "", "Compose JSON")
 		flags.StringVar(&output, "out", "", "new snapshot")
 	case "target":
@@ -183,7 +184,7 @@ func run(args []string, out, errOut io.Writer) int {
 				return fail(fmt.Errorf("cannot write report"))
 			}
 			s := report.Summary
-			if _, err := fmt.Fprintf(out, "Full summary: matched=%d target_missing=%d target_unexpected=%d type_mismatch=%d source_unverified=%d target_unverified=%d excluded=%d\n", s.Matched, s.TargetMissing, s.TargetUnexpected, s.TypeMismatch, s.SourceUnverified, s.TargetUnverified, s.Excluded); err != nil {
+			if _, err := fmt.Fprintf(out, "Full summary: matched=%d target_missing=%d target_unexpected=%d type_mismatch=%d device_mismatch=%d source_unverified=%d target_unverified=%d excluded=%d\n", s.Matched, s.TargetMissing, s.TargetUnexpected, s.TypeMismatch, s.DeviceMismatch, s.SourceUnverified, s.TargetUnverified, s.Excluded); err != nil {
 				return fail(fmt.Errorf("cannot write report"))
 			}
 			if _, err := fmt.Fprintf(out, "View: only_problems=%t; fail_on_excluded=%t; shown=%d of %d entries\n", report.OnlyProblems, report.FailOnExcluded, len(report.Results), report.Checked+report.Excluded); err != nil {
@@ -200,7 +201,7 @@ func run(args []string, out, errOut io.Writer) int {
 				}
 			}
 			for _, r := range report.Results {
-				if _, err := fmt.Fprintf(out, "%-18s service=%q kind=%s source_path=%q target_path=%q ref=%q expected=%s source=%s/%s target=%s/%s\n", r.Status, r.Dependency.Service, r.Dependency.Kind, r.Dependency.Path, r.TargetPath, r.Dependency.Reference, r.Expected, r.Source.State, r.Source.Type, r.Target.State, r.Target.Type); err != nil {
+				if _, err := fmt.Fprintf(out, "%-18s service=%q kind=%s source_path=%q target_path=%q ref=%q expected=%s source=%s target=%s\n", r.Status, r.Dependency.Service, r.Dependency.Kind, r.Dependency.Path, r.TargetPath, r.Dependency.Reference, r.Expected, r.Source, r.Target); err != nil {
 					return fail(fmt.Errorf("cannot write report"))
 				}
 				if err := writePathHint(out, r.Hint); err != nil {

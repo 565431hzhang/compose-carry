@@ -119,7 +119,7 @@ type BundleReport struct {
 }
 
 func CombineReports(paths Report, resources ResourceReport, all, strict bool) BundleReport {
-	r := BundleReport{Kind: "compose-carry.check", Version: 1, Scope: "Listed host paths: existence and type only. Referenced external volumes/networks: existence in the selected Docker context only. Contents, permissions and application readiness are not verified.", OnlyProblems: !all, FailOnExcluded: strict,
+	r := BundleReport{Kind: "compose-carry.check", Version: 1, Scope: Scope + " Referenced external volumes/networks: existence in the selected Docker context only.", OnlyProblems: !all, FailOnExcluded: strict,
 		Paths:     BundlePaths{Summary: paths.Summary, Checked: paths.Checked, Excluded: paths.Excluded, Results: []Result{}},
 		Resources: BundleResources{DockerContext: resources.DockerContext, Summary: resources.Summary, Results: []ResourceResult{}}}
 	resourceCount := resources.Summary.Present + resources.Summary.Missing + resources.Summary.Unverified

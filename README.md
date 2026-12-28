@@ -4,7 +4,7 @@
 
 [中文说明](README.zh-CN.md)
 
-Export a small `carry.json` on the source host. On the destination, see which service needs each missing directory, file, external volume or network. Checks cover path existence and type, and external resource names in the selected Docker context. Keep using your usual tools to move and validate data.
+Export a small `carry.json` on the source host. On the destination, see which service needs each missing directory, file, device node, external volume or network. Check local path metadata and external resource names in the selected Docker context. Keep using your usual tools to move and validate data.
 
 ## Quick start: one bundle, two commands (Linux)
 
@@ -38,14 +38,26 @@ The bundle is a strict versioned JSON file, capped at **16 MiB total**, with pri
 | Relocate a project tree | `./compose-carry check --move /srv/app=/mnt/app` |
 | Preview before transfer | `./compose-carry inspect --move /srv/app=/mnt/app` |
 | Rebuild on the destination | `./compose-carry pack --include-build` |
+| Move a development project with Compose Watch | `./compose-carry pack --include-watch` |
 | Require two environment files and one label file | `./compose-carry pack --expect-env-files 2 --expect-label-files 1` |
 | Reject gaps and exclusions | `pack --strict` on the source; `check --fail-on-excluded` on the destination |
 
 Repeat `-f` (or `--file`), `--env-file` and `--profile` as needed. Use `-p` for the project name and `--project-directory` for its directory. Match deployment settings and environment. Path problems include a `hint` in text and JSON; the tool never creates, copies or removes dependencies for you.
 
-`pack` first probes Compose with empty files in a private temporary directory to verify that `env_file`, optional flags and `label_file` survive rendering. It then runs `docker compose config` and processes JSON in memory. It never runs `up`, builds an image or saves the rendered configuration. Trust the project and CLI: Compose can read files, interpolate variables and access remote includes. Both commands share a 60-second deadline with a 16 MiB stdout limit per command. Raw diagnostics are not printed.
+`pack` first probes Compose with empty files in a private temporary directory to verify that `env_file`, optional flags, `label_file`, `devices` and (with `--include-watch`) watch paths survive rendering. It then runs `docker compose config` and processes JSON in memory. It never runs `up`, builds an image or saves the rendered configuration. Trust the project and CLI: Compose can read files, interpolate variables and access remote includes. Both commands share a 60-second deadline with a 16 MiB stdout limit per command. Raw diagnostics are not printed.
 
 `pack` and `export` accept the same checks. `--expect-env-files` (including optional entries) and `--expect-label-files` are independent exact reference counts, including zero. A mismatch returns `2` without writing a bundle. Equal counts do not prove the paths are correct. `--strict` returns `1` without writing on any unverified source path, recorded exclusion, unresolved resource name or empty scope. External volumes still count as path exclusions. Strict export does not query destination Docker. Omit `--strict` to write a diagnostic bundle.
+
+### Host devices and development paths (new since v1.0.0)
+
+Use matching builds from the current source on both hosts and export again. v1.0.0 omits these dependencies and cannot read entries of kind `device` or `watch`. The new reader still accepts consistent older bundles and snapshots.
+
+For `devices: ["/dev/video0:/dev/camera:rw"]`, the normal `pack` → `check` workflow checks **only `/dev/video0`**. `inspect` shows the source node and its planned destination. `--move` and `--path-map` change the checked path, not Compose or the required metadata. Only a canonical absolute Linux host path is accepted. CDI selectors such as `vendor.example/gpu=all` are recorded as exclusions without the selector. GPU reservations under `deploy` are not host paths.
+
+- `device` requires an individual character or block node. A regular file or directory on the source is `source_unverified`; directories of devices are not traversed. A missing destination is `target_missing`; the wrong kind is `type_mismatch`.
+- If both nodes have the same kind but different `device_number` (`major:minor`), `device_mismatch` returns `1`. For example, `/dev/null` (`1:3`) and `/dev/zero` (`1:5`) are different character devices. Numbers can change across systems or be reused: a match **does not prove hardware identity**. The scanner reads metadata only, performs no device I/O and does not test drivers, access rules or functionality.
+
+For `docker compose watch`, add `--include-watch` to `pack`, `export` or `source`, independently of `--include-build`. Each `develop.watch[].path` must be a rendered absolute Linux path. Its file/directory type must match after mapping. No recursive scan or sync is performed; container targets, filters and commands are not saved. Production checks ignore these rules by default.
 
 ### Rebuilding on the destination
 
@@ -226,7 +238,7 @@ type_mismatch      service="db" kind=bind source_path="/srv/db/data" target_path
 matched            service="worker" kind=secret source_path="/srv/worker/token" target_path="/srv/worker/token" ...
 ```
 
-`matched` means **existence and file/directory type only**, or confirmed absence on both hosts for an optional service `env_file`. It does not verify contents or permissions. JSON includes the scope, in-scope/excluded counts, exit code, and each dependency's expectation and both observations.
+`matched` means matching path type (and major:minor for device nodes), or confirmed absence on both hosts for an optional service `env_file`. It does not verify contents or permissions. JSON includes the scope, in-scope/excluded counts, exit code, and each dependency's expectation and both observations.
 
 ## Focus on problems and control exclusions
 
@@ -235,7 +247,7 @@ matched            service="worker" kind=secret source_path="/srv/worker/token" 
 ./compose-carry compare --source source.json --target target.json --only-problems --fail-on-excluded --format json
 ```
 
-Every comparison includes the established six summary counts (`matched`, `target_missing`, `type_mismatch`, `source_unverified`, `target_unverified`, and `excluded`), including zeros. When an optional env file was absent on the source, `target_unexpected` is added if a destination file appears. Counts are per dependency entry, not unique path; `checked` is the number of in-scope entries, not successes.
+Every comparison includes the established six summary counts (`matched`, `target_missing`, `type_mismatch`, `source_unverified`, `target_unverified`, and `excluded`), including zeros. When an optional env file was absent on the source, `target_unexpected` is added if a destination file appears. `device_mismatch` is included in JSON summaries when nonzero. Counts are per dependency entry, not unique path; `checked` is the number of in-scope entries, not successes.
 
 `--only-problems` hides only matched result rows, retaining exclusions. It never changes the full summary, counts or exit decision. JSON explicitly includes `only_problems` and `fail_on_excluded`; a filtered empty `results` is `[]`, not a claim that nothing was checked. Text shows the full summary before rows and the number shown.
 
@@ -346,8 +358,9 @@ Failures remain `unverified` with exit `1`; JSON and text include a fixed `hint`
 - Referenced, non-external local named binds (`named_bind`); the device must be a directory.
 - Only service-referenced, file-backed `configs` and `secrets`; these must be regular files.
 - Service `env_file` and `label_file` declarations retained by Compose. An optional environment file absent on the source must also be absent on the destination.
-- The exact absolute source path, or its explicit mapped destination path. File/ancestor symlinks are not followed; special files, unreadable metadata, missing required paths and non-canonical/unresolved paths remain unverified on the source.
-- Snapshot version, exact field names, dependency IDs, duplicate entries, legal states, complete dependency sets and preserved source evidence. Mismatched snapshots fail rather than silently comparing their intersection.
+- The exact absolute source path, or its explicit mapped destination path. File/ancestor symlinks are not followed; special files other than explicitly declared device nodes, unreadable metadata, missing required paths and non-canonical/unresolved paths remain unverified on the source.
+- Service `devices` nodes and opt-in `develop.watch` paths, as described above.
+- Snapshot version, exact field names, dependency IDs, duplicate entries, legal states, consistent observations for shared paths, complete dependency sets and preserved source evidence. Mismatched snapshots fail rather than silently comparing their intersection.
 
 The path section excludes ordinary named volumes, anonymous volumes, external volumes, NFS/CIFS and other plugins, other mount types and non-file configs/secrets. Referenced external volumes and networks are checked separately by `check` and `resources`. Exclusions never count as verified. Use `--fail-on-excluded` with `check` or `compare` to fail on recorded exclusions.
 

@@ -187,7 +187,7 @@ services:
 				t.Fatal("inferred a file from a flattened value")
 			}
 		}
-		if _, err := (composeFlags{files: []string{input}}).render(runCompose); err == nil {
+		if _, err := (composeFlags{files: []string{input}}).render(runCompose, false); err == nil {
 			t.Fatal("pack silently accepted a lossy renderer")
 		}
 		t.Log("legacy Compose: verified refusal of incomplete direct pack; full path assertions run in DinD")

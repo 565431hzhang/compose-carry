@@ -84,22 +84,25 @@ class Servers:
         self.put(name, 'project/src/Dockerfile', b'FROM scratch\n# private-build-body\n')
         self.put(name, 'project/token', b'private-build-secret\n')
         project = {'name': 'carry-build', 'services': {'worker': {
-            'profiles': ['rebuild'], 'build': {'context': './src', 'dockerfile': 'Dockerfile',
+            'profiles': ['rebuild'],
+            'develop': {'watch': [{'action': 'sync', 'path': './src', 'target': '/private-build-watch'}]},
+            'build': {'context': './src', 'dockerfile': 'Dockerfile',
                 'additional_contexts': {'base': './base'}, 'secrets': ['token'],
                 'args': {'VALUE': 'private-build-argument'}}}}, 'secrets': {'token': {'file': './token'}}}
         self.put(name, 'project/compose.yaml', json.dumps(project).encode())
-        self.execute(name, ['sh', '-ec', 'cd /carry/project && compose-carry pack --profile rebuild --include-build --strict'])
+        self.execute(name, ['sh', '-ec', 'cd /carry/project && compose-carry pack --profile rebuild --include-build --include-watch --strict'])
         bundle = self.get(name, 'project/carry.json')
         assert b'private-build' not in bundle
         entries = json.loads(bundle)['paths']['entries']
-        assert len(entries) == 4 and {(e['dependency']['path'], e['expected']) for e in entries} == {
+        assert [e['dependency']['path'] for e in entries if e['dependency']['kind'] == 'watch'] == ['/carry/project/src']
+        assert len(entries) == 5 and {(e['dependency']['path'], e['expected']) for e in entries} == {
             ('/carry/project/src', 'directory'), ('/carry/project/base', 'directory'),
             ('/carry/project/src/Dockerfile', 'file'), ('/carry/project/token', 'file')}
         self.shell(name, 'mv /carry/project /carry/rebuilt')
         moved = ['--bundle', '/carry/rebuilt/carry.json', '--move', '/carry/project=/carry/rebuilt', '--format', 'json']
         preview = json.loads(self.execute(name, ['compose-carry', 'inspect'] + moved))
         checked = json.loads(self.execute(name, ['compose-carry', 'check', '--all'] + moved))
-        assert checked['paths']['summary']['matched'] == 4
+        assert checked['paths']['summary']['matched'] == 5
         assert {p['target_path'] for p in preview['paths']} == {p['target_path'] for p in checked['paths']['results']}
         self.shell(name, 'rm /carry/rebuilt/src/Dockerfile')
         gap = json.loads(self.execute(name, ['compose-carry', 'check'] + moved, expected=1))
@@ -116,6 +119,7 @@ class Servers:
         config = {'name': 'carry-ci', 'services': {'app': {'image': 'busybox:latest',
             'environment': {'PASSWORD': 'private-ci-not-exported'},
             'env_file': ['./app.env', {'path': './local.env', 'required': False}],
+            'devices': ['/dev/null:/dev/private-ci-device:r'],
             'label_file': ['./app.labels'], 'volumes': [
             {'type': 'bind', 'source': '/carry/data', 'target': '/data'},
             {'type': 'bind', 'source': '/carry/locked/file', 'target': '/locked'},
@@ -144,7 +148,10 @@ class Servers:
         assert len(bundle) <= LIMIT and b'private-ci-not-exported' not in bundle and b'PASSWORD' not in bundle
         assert b'private-ci-env-file' not in bundle and b'private-ci-label' not in bundle
         paths = json.loads(bundle)['paths']['entries']
-        assert {e['dependency']['kind'] for e in paths} == {'bind', 'named_bind', 'excluded', 'config', 'env_file', 'optional_env_file', 'label_file'}
+        assert {e['dependency']['kind'] for e in paths} == {'bind', 'named_bind', 'excluded', 'config', 'env_file', 'optional_env_file', 'label_file', 'device'}
+        node, = [e for e in paths if e['dependency']['kind'] == 'device']
+        assert node['dependency']['path'] == '/dev/null' and node['source']['device_number'] == '1:3'
+        assert node['source']['type'] == 'char_device' and b'private-ci-device' not in bundle
         self.pack_project(name, rendered, bundle)
         print('PASS: streamed export bundle retains service file metadata without configuration secrets', flush=True)
         return bundle
@@ -163,7 +170,7 @@ class Servers:
         assert gaps['resources']['summary']['missing'] == 2
         shared = [r for r in gaps['paths']['results'] if r['dependency']['kind'] == 'named_bind']
         assert len(shared) == 1 and shared[0]['target_path'] == '/carry/shared' and shared[0]['status'] == 'target_missing'
-        assert gaps['paths']['summary']['matched'] == 1  # Only the absent optional env_file matches.
+        assert gaps['paths']['summary']['matched'] == 2  # Absent optional env_file and /dev/null.
         assert {r['dependency']['kind'] for r in gaps['paths']['results'] if r['status'] == 'target_missing'} == {
             'named_bind', 'config', 'env_file', 'label_file'}
         self.shell(name, 'rm /carry/data; mkdir /carry/data; touch /carry/config /carry/shared /carry/app.env /carry/app.labels; chown 1000:1000 /carry/data /carry/config /carry/app.env /carry/app.labels')
@@ -176,14 +183,20 @@ class Servers:
         assert any(r['dependency']['kind'] == 'named_bind' and r['expected'] == 'directory' and r['target']['type'] == 'file' for r in wrong['paths']['results'])
         self.shell(name, 'rm /carry/shared; mkdir /carry/shared')
         repaired = json.loads(self.execute(name, args))
-        assert repaired['exit_code'] == 0 and repaired['paths']['summary']['matched'] == 6
+        assert repaired['exit_code'] == 0 and repaired['paths']['summary']['matched'] == 7
         assert repaired['resources']['summary']['present'] == 2 and repaired['resources']['results'] == []
         assert len(repaired['paths']['results']) == 1 and repaired['paths']['results'][0]['status'] == 'excluded'
+        wrong_node = json.loads(self.execute(name, args + ['--move', '/dev/null=/dev/zero'], expected=1))
+        assert wrong_node['paths']['summary']['device_mismatch'] == 1
+        device, = [r for r in wrong_node['paths']['results'] if r['status'] == 'device_mismatch']
+        assert device['source']['device_number'] == '1:3' and device['target']['device_number'] == '1:5'
+        assert device['hint'] and device['target_path'] == '/dev/zero'
+        print('PASS: mapped character devices with different major:minor do not match', flush=True)
         self.execute(name, args + ['--fail-on-excluded'], expected=1)
         self.put(name, 'local.env', b'CARRY_LOCAL=private-ci-target\n')
         unexpected = json.loads(self.execute(name, args, expected=1))
         assert unexpected['exit_code'] == 1 and unexpected['paths']['summary']['target_unexpected'] == 1
-        assert unexpected['paths']['summary']['matched'] == 5
+        assert unexpected['paths']['summary']['matched'] == 6
         assert any(r['status'] == 'target_unexpected' and r['target_path'] == '/carry/local.env'
                    for r in unexpected['paths']['results'])
         self.shell(name, 'rm /carry/local.env')
@@ -194,11 +207,11 @@ class Servers:
         # including the reverse-architecture jobs. Neither moves real files.
         self.put(name, 'tree.json', b'{"/carry/shared":"/carry/relocated","/carry/app.env":"/carry/renamed.env"}')
         tree = ['--move', '/carry/data=/carry/moved', '--path-map', '/carry/tree.json']
-        assert json.loads(self.execute(name, args + tree))['paths']['summary']['matched'] == 6
+        assert json.loads(self.execute(name, args + tree))['paths']['summary']['matched'] == 7
         args += ['--path-map', '/carry/paths.json']
         preview = json.loads(self.execute(name, ['compose-carry', 'inspect', '--bundle', '/carry/carry.json', '--format', 'json',
                                                 '--path-map', '/carry/paths.json', '--resource-map', '/carry/names.json']))
-        assert preview['summary']['source_ok'] == 5 and preview['summary']['optional_absent'] == 1 and preview['summary']['excluded'] == 1
+        assert preview['summary']['source_ok'] == 6 and preview['summary']['optional_absent'] == 1 and preview['summary']['excluded'] == 1
         assert all(p['status'] in ('source_ok', 'optional_absent', 'excluded') and 'target' not in p for p in preview['paths'])
         assert all(r['status'] == 'planned' for r in preview['resources'])
         mapped = json.loads(self.execute(name, args + ['--all']))
@@ -272,8 +285,8 @@ def main():
                 assert bundle['kind'] == 'compose-carry.bundle' and bundle['version'] == 1
                 snapshot, resources = bundle['paths'], bundle['resources']
                 assert snapshot['version'] == 1 and snapshot['phase'] == 'source'
-                assert len(snapshot['entries']) == 7
-                assert {e['dependency']['path'] for e in snapshot['entries']} == {'/carry/data', '/carry/shared', '/carry/config', '/carry/app.env', '/carry/local.env', '/carry/app.labels', ''}
+                assert len(snapshot['entries']) == 8
+                assert {e['dependency']['path'] for e in snapshot['entries']} == {'/carry/data', '/carry/shared', '/carry/config', '/carry/app.env', '/carry/local.env', '/carry/app.labels', '/dev/null', ''}
                 assert resources['kind'] == 'compose-carry.resources' and resources['version'] == 1
                 assert {(r['kind'], r['name']) for r in resources['resources']} == {('volume', 'carry-ci-volume'), ('network', 'carry-ci-network')}
                 servers.target(servers.start('cross-target'), json.dumps(bundle).encode())
