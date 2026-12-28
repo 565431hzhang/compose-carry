@@ -51,10 +51,9 @@ type Snapshot struct {
 
 func expectedType(d Dependency, o Observation) string {
 	switch d.Kind {
-	case "named_bind":
-		// Docker's local volume driver mounts the device onto a directory.
+	case "named_bind", "build_context":
 		return "directory"
-	case "config", "secret", "env_file", "label_file", "optional_env_file":
+	case "config", "secret", "dockerfile", "env_file", "label_file", "optional_env_file":
 		if d.Kind == "optional_env_file" && o.State == "missing" {
 			return "absent"
 		}
@@ -92,6 +91,10 @@ func (s Snapshot) Validate() error {
 		return invalid
 	}
 	seen := map[string]bool{}
+	var assignments pathAssignments
+	if s.Version == MappedVersion {
+		assignments = newAssignments()
+	}
 	for _, e := range s.Entries {
 		d := e.Dependency
 		if d.Service == "" || d.Reference == "" || seen[d.ID] || d != dependency(d.Service, d.Kind, d.Reference, d.Path) {
@@ -99,7 +102,7 @@ func (s Snapshot) Validate() error {
 		}
 		seen[d.ID] = true
 		switch d.Kind {
-		case "named_bind":
+		case "named_bind", "build_context", "dockerfile":
 			if !validPath(d.Path) {
 				return invalid
 			}
@@ -128,7 +131,10 @@ func (s Snapshot) Validate() error {
 				if *e.TargetPath != "" {
 					return invalid
 				}
-			} else if *e.TargetPath != d.Path && (!validPath(d.Path) || !validPath(*e.TargetPath)) {
+			} else if assignments.add(d.Path, *e.TargetPath) != nil {
+				return invalid
+			}
+			if *e.TargetPath != d.Path && (!validPath(d.Path) || !validPath(*e.TargetPath)) {
 				return invalid
 			}
 		}

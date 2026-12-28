@@ -1,5 +1,5 @@
 package buildinfo
 
-const Version = "v0.9.0"
+const Version = "v1.0.0"
 
 var Commit = "dev"

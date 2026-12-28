@@ -6,33 +6,61 @@
 
 在源机生成一份 `carry.json`，带到目标机核对。报告按服务列出缺失的目录和文件、类型不符的路径，以及指定 Docker 环境中缺少的外部卷和网络。数据搬运和内容校验仍交给原有工具。
 
-## 快速上手：一个检查包，两个命令（Linux）
+## 快速上手：一个检查包，两条命令（Linux）
 
-**源机**：使用与实际部署一致的 Compose 文件、环境和 profile 参数：
-
-```sh
-docker compose config --no-env-resolution --format json | ./compose-carry export --config -
-```
-
-**核对导出摘要中的 `env_file` 和 `label_file` 引用数。** Compose 默认渲染时可能只保留变量或标签的值。支持 `--no-env-resolution` 的版本可保留服务环境文件路径。若引用数少于预期，请升级 Compose 并重新导出。详见[服务环境文件与标签文件](#服务环境文件与标签文件)。
-
-省去可能含密码的中间文件 `compose.json`。`export`、`source`、`resource-manifest`、`resources` 都支持 `--config -`，从标准输入接收最多 16 MiB 的 UTF-8 JSON。Bash 脚本建议开启 `set -o pipefail` 并检查管道退出码，以便发现上游 Compose 命令失败。已有渲染文件时仍可用 `./compose-carry export --config compose.json`。
-
-只需安全传输 `carry.json`，其中包含源路径元数据及实际引用的外部资源名称。导出成功写入即返回 `0`，摘要会列出源端未验证项和排除项。已有文件不会被覆盖，再次导出可指定 `--out another.json`。
-
-**目标机检查：**
+两台机器都安装 [v1.0.0 或更新版](https://github.com/565431hzhang/compose-carry/releases/latest)。**源机**：在可信的 Compose 项目目录运行：
 
 ```sh
-./compose-carry check --docker-context default
+./compose-carry pack
 ```
 
-在目标 Linux 主机对应挂载的文件系统命名空间中运行。把 `default` 换成目标主机的 Docker context。没有外部资源时直接运行 `./compose-carry check`。省略 context 仍会检查路径，外部资源标为 `unverified` 并返回 `1`。名称中有未解析变量时优先提示 `unresolved_name`，其余资源提示 `context_required`。
+先核对摘要中的文件引用数、未验证项和排除项。只需安全传输 `carry.json`；不要传输渲染后的配置。`pack` 和 `export` 默认在写入成功时返回 `0`，不代表迁移检查通过。已有文件不会被覆盖，重试可指定 `--out another.json`。
+
+**目标机**：把 `carry.json` 放在当前目录，运行：
+
+```sh
+./compose-carry check
+```
+
+有外部卷或网络时，改用 `./compose-carry check --docker-context default`，把 `default` 换成目标主机的实际 Docker context。不指定时仍会检查路径，但外部资源会标为未验证且返回 `1`。请在 Docker 宿主机对应挂载的 Linux 文件系统命名空间内运行；路径检查不会跟随远程 context。
 
 一次报告同时展示路径和资源，默认只列问题；不必生成目标快照或再运行 compare。`--all` 显示成功项，`--format json` 供脚本使用，`--bundle another.json` 指定输入。新旧位置或名称不同时，沿用原来的 `--path-map` 和 `--resource-map`。
 
 check 只有在至少存在一项范围内依赖且全部通过时返回 `0`；缺口、未验证或无检查项返回 `1`；输入、平台或输出故障返回 `2`。一个空分栏不会使另一个成功分栏失败。`--fail-on-excluded` 仍对路径排除项严格失败，即使资源栏同一外部资源存在也不消除它：存在性并不验证路径范围外的内容。
 
 检查包为严格版本化 JSON，**整个包合计上限16 MiB**，Linux 新文件权限0600。名称/路径仍可能敏感，格式校验不证明真实性或完整性；check 不修改包。JSON 只有一个顶层 exit_code，各分栏保留全量汇总及明确的 only_problems/fail_on_excluded 标志，过滤后的数组不等于完整清单。两个分栏可能重叠，不能简单相加为唯一路径/资源数。
+
+## 常见迁移场景
+
+| 场景 | 命令或选项 |
+| --- | --- |
+| 多配置文件和 profile | `./compose-carry pack -f compose.yaml -f prod.yaml --profile web --env-file prod.env` |
+| 整个项目目录改名 | `./compose-carry check --move /srv/app=/mnt/app` |
+| 在传输前离线预览 | `./compose-carry inspect --move /srv/app=/mnt/app` |
+| 目标机重新构建 | `./compose-carry pack --include-build` |
+| 要求两个环境文件、一个标签文件 | `./compose-carry pack --expect-env-files 2 --expect-label-files 1` |
+| 不接受缺口或排除项 | 源端 `pack --strict`；目标端 `check --fail-on-excluded` |
+
+`-f`（或 `--file`）、`--env-file`、`--profile` 可以重复；`-p` 指定项目名，`--project-directory` 指定项目目录。保持与实际部署的环境和选项一致。路径问题在文本和 JSON 结果中有 `hint` 提示；工具不会替你复制、创建或删除依赖。
+
+`pack` 先用私有临时目录中的空文件验证 Compose 是否保留 `env_file`、可选标记和 `label_file`，再调用 `docker compose config`，在内存中处理 JSON。它不启动服务、不构建镜像、不保存渲染结果。仅在可信项目和 CLI 环境中使用：Compose 会读取配置、变量和引用文件，远程引用可能联网。探测和渲染共用 60 秒时限，单次标准输出上限 16 MiB；原始诊断不会原样打印。
+
+`pack` 和 `export` 支持相同的检查选项。`--expect-env-files`（含可选项）和 `--expect-label-files` 按引用次数严格匹配，可单独指定，包括 `0`。数量不符返回 `2` 且不写包。计数相同不保证路径正确。`--strict` 遇到源端未验证、排除项、未解析的资源名或无检查项时返回 `1` 且不写包。外部卷在路径栏仍属排除项；严格导出不会查询目标 Docker。省略 `--strict` 可导出诊断包。
+
+### 在目标机重新构建
+
+默认只检查运行所需依赖。为 `pack`、`export` 或 `source` 加 `--include-build`，会额外检查本地 `build.context` 和 `additional_contexts` 目录、相对于上下文的 Dockerfile（默认 `Dockerfile`，内联时不要求文件），以及构建阶段引用的文件型密钥。远程和服务上下文列为排除项，不保存 URL、构建参数或内联正文。不会执行构建、递归检查 `COPY`、解释 `.dockerignore` 或验证远程内容。请提供渲染后的规范 Linux 绝对上下文路径。新依赖类型为 `build_context` 和 `dockerfile`，文件密钥沿用 `secret`。旧版可能拒绝读取，请两端一起升级。v1.0 仍可读旧 v1 检查包及合法的 v1/v2 快照，不能补回以前漏掉的声明。
+
+### 手动导出
+
+原生 Linux CI 使用 Compose 5.8.1 验证服务文件保留。部分旧插件（如 2.38.2）虽接受选项却丢弃声明；`pack` 遇到这种情况会停止，优先升级 Compose。若自行渲染并核对覆盖范围，可运行：
+
+```sh
+set -o pipefail  # Bash
+docker compose config --no-env-resolution --format json | ./compose-carry export --config -
+```
+
+`export` 本身不运行 Docker，不做插件探测。已有文件用 `./compose-carry export --config compose.json`。`export`、`source`、`resource-manifest`、`resources` 都接受 `--config -`，最多 16 MiB。渲染后的 JSON 可能包含密码，切勿分享。检查管道退出码和导出引用数；省略的引用无法从变量值还原。
 
 ## 离线预览检查包（可选，所有平台）
 
@@ -47,7 +75,7 @@ check 只有在至少存在一项范围内依赖且全部通过时返回 `0`；�
 
 ## 服务环境文件与标签文件
 
-Compose 通常会把 `env_file` 的值合并进 `environment`，并可能丢掉文件路径。请按快速上手示例加上 `--no-env-resolution`。渲染后的 JSON 仍应保密：Compose 自身可能读取文件并输出敏感值。`compose-carry` 只扫描路径元数据，不把文件正文、环境变量值或标签值写进检查包。
+Compose 通常会把 `env_file` 的值合并进 `environment`，并可能丢掉文件路径。`pack` 自动使用 `--no-env-resolution`，手动渲染时也请加上。渲染后的 JSON 仍应保密：Compose 自身可能读取文件并输出敏感值。`compose-carry` 只扫描路径元数据，不把文件正文、环境变量值或标签值写进检查包。
 
 | 服务声明 | 源机状态 | 目标机要求 |
 | --- | --- | --- |
@@ -83,7 +111,7 @@ volumes:
 
 ## 安装发行包
 
-从同一份 [Release](https://github.com/565431hzhang/compose-carry/releases/latest) 下载对应平台的安装包和 `SHA256SUMS`。服务 `env_file`/`label_file` 检查需要 v0.9 或更新版本；`inspect`、`--config -` 和本地目录型命名卷检查使用 v0.8 或更新版本即可。
+从同一 [Release](https://github.com/565431hzhang/compose-carry/releases/latest) 下载对应平台的包和 `SHA256SUMS`。建议两端都使用 v1.0 或更新版。
 
 | 系统 | 包名后缀 | 支持范围 |
 | --- | --- | --- |
@@ -219,6 +247,8 @@ JSON 成功写出时，`exit_code` 与进程退出码一致；输出故障仍返
 
 ## 新旧机器目录不同
 
+`inspect`、`check`、`target` 支持重复 `--move /old=/new`。只匹配路径本身或其子项，`/app` 不会误匹配 `/app2`；最长前缀优先，只替换一次。重复源前缀、无匹配前缀以及不同源路径合并到同一目标（含未映射路径）会被拒绝。旧 v2 快照若有此类冲突也拒绝。`--move` 只规划核对位置，不真的搬迁文件。个别例外可用优先级更高的 `--path-map`。
+
 在目标机准备私有 `paths.json`，明确写出源路径和目标路径：
 
 ```json
@@ -233,7 +263,7 @@ JSON 成功写出时，`exit_code` 与进程退出码一致；输出故障仍返
 ./compose-carry compare --source source.json --target mapped.json
 ```
 
-只做**完整路径精确匹配**：映射 `/srv/app` 不会替换 `/srv/app/data`。键必须是清单内的范围内依赖，两侧必须是规范 Linux 绝对路径；重复键、未知源路径、非字符串和非法路径在扫描前拒绝。同一路径的多个引用共享映射，未映射项仍检查源路径位置；原本非法的源路径继续未验证，不能借映射修复。
+`--path-map` 只做**完整路径精确匹配**：映射 `/srv/app` 不会替换 `/srv/app/data`。键必须是清单内的范围内依赖，两侧必须是规范 Linux 绝对路径；重复键、未知源路径、非字符串和非法路径在扫描前拒绝。同一路径的多个引用共享映射，未提供精确映射时应用 `--move`，否则保留原位置；原本非法的源路径继续未验证，不能借映射修复。
 
 文本报告显示 `source_path` 和 `target_path`；JSON 保留 `dependency.path` 作为源路径并新增 `target_path`。源机身份和证据不会改写。工具**不会修改 Compose、搬运文件或确认 Compose 已改用新路径**；请审核映射和报告，匹配仅针对指定路径。
 
@@ -335,7 +365,7 @@ JSON 成功写出时，`exit_code` 与进程退出码一致；输出故障仍返
 
 ## 隐私与限制
 
-- 路径流程不联网、不递归目录、不读取依赖文件内容、不修改被扫描路径；resources 和显式指定 context 的 check 则查询 Docker。Linux 使用只获取元数据的文件句柄，逐级拒绝符号链接。
+- 路径扫描器本身不联网、不递归目录、不读取依赖文件内容、不修改被扫描路径；resources 和显式指定 context 的 check 则查询 Docker。Linux 使用只获取元数据的文件句柄，逐级拒绝符号链接。
 - 必须读取用户明确指定的配置和快照输入，单个输入及生成快照上限均为 16 MiB，超大快照在创建输出前拒绝。Linux 输出快照权限为 `0600`；终端输出或重定向报告的权限由 shell 决定。
 - 路径、服务名称和引用仍可能敏感，不要公开真实快照；没有通用脱敏和签名功能。
 - 快照只是一个时间点的观察，不证明主机身份、时效或真实性。依赖 ID 用于发现不一致，不防范协调篡改；依赖与源证据完全一致的不同主机快照仍可兼容，用户须选对文件。
@@ -369,7 +399,7 @@ COMPOSE_CARRY_TEST_RESOURCES=1 go test ./cmd/compose-carry -run TestDockerResour
 
 两个源端 job 使用标准 `ubuntu-24.04` 和 `ubuntu-24.04-arm` 并行运行。每个 job 启动独立的源端、目标端特权 DinD 容器；扫描程序在对应文件系统命名空间内以 UID 1000、零有效 capabilities 执行，只有 daemon 设置需要特权。覆盖缺失、类型不符、修复、映射、链接、权限拒绝和两端外部资源差异。不挂宿主 Docker socket，不发布 daemon TCP 端口。
 
-随后两个目标端 job 并行，分别在原生 ARM64 检查 AMD64 实际导出的统一检查包，以及反方向核对。源端用管道导出。目标端覆盖资源缺失、命名卷目录缺失、同名普通文件、服务文件缺失、多出的可选环境文件、修复、未指定 context 和严格排除策略。应用两种映射后，逐项核对 `inspect` 的目标路径及资源名称与 `check` 的实际结果。全程不传输源 Compose 配置，不写目标快照。合成检查包及架构/提交封套合计编码后不超过16 KiB，仅通过 job outputs 传递，输出缺失、架构或提交不匹配直接失败；不用 QEMU 或外部中转。这是容器隔离测试，不等同于两台物理机。
+随后两个目标端 job 并行，分别在原生 ARM64 检查 AMD64 实际导出的统一检查包，以及反方向核对。源端用管道导出。目标端覆盖资源缺失、命名卷目录缺失、同名普通文件、服务文件缺失、多出的可选环境文件、修复、未指定 context 和严格排除策略。应用两种映射后，逐项核对 `inspect` 的目标路径及资源名称与 `check` 的实际结果。全程不传输源 Compose 配置，不写目标快照。合成检查包及架构/提交封套合计编码后不超过16 KiB，仅通过 job outputs 传递，输出缺失、架构或提交不匹配直接失败；不用 QEMU 或外部中转。这是容器隔离测试，不等同于两台物理机。同架构测试还要求直接打包与管道结果一致，验证严格拒绝时不写包、构建依赖、整目录改名与缺失 Dockerfile。
 
 所有 job 要求公开仓库，只使用标准 runner；全部测试 job 最长25分钟。桌面平台固定使用标准 windows-2022、windows-11-arm、macos-15-intel、macos-15，并断言原生系统与架构。关闭缓存，不上传 Actions artifacts 或持久构建缓存；安装包只在 runner 临时生成，测试后删除。DinD 容器及匿名卷由 finally 和 always 步骤清理；硬取消后由 GitHub 销毁临时 runner。显式标签发行附件与测试产物分开。免费依赖 GitHub 的公开仓库标准 runner 政策，不代表能控制账号其他工作流或费用。
 

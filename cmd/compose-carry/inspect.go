@@ -8,6 +8,14 @@ import (
 	"github.com/565431hzhang/compose-carry/internal/carry"
 )
 
+func writePathHint(out io.Writer, hint string) error {
+	if hint == "" {
+		return nil
+	}
+	_, err := fmt.Fprintln(out, "  hint:", hint)
+	return err
+}
+
 func writeInspection(out io.Writer, view carry.Inspection, format string) error {
 	if format == "json" {
 		enc := json.NewEncoder(out)
@@ -21,6 +29,9 @@ func writeInspection(out io.Writer, view carry.Inspection, format string) error 
 	for _, p := range view.Paths {
 		d := p.Dependency
 		if _, err := fmt.Fprintf(out, "path %-18s service=%q kind=%s ref=%q source_path=%q target_path=%q expected=%s source=%s/%s\n", p.Status, d.Service, d.Kind, d.Reference, d.Path, p.TargetPath, p.Expected, p.Source.State, p.Source.Type); err != nil {
+			return err
+		}
+		if err := writePathHint(out, p.Hint); err != nil {
 			return err
 		}
 	}

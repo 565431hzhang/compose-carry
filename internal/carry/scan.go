@@ -11,14 +11,22 @@ func validPath(p string) bool {
 	return strings.HasPrefix(p, "/") && path.Clean(p) == p && !strings.ContainsAny(p, "\x00$\\")
 }
 
-func observe(d Dependency) Observation {
+// One observation per distinct path per scan, never shared across hosts.
+type observations map[string]Observation
+
+func (cache observations) observe(d Dependency) Observation {
 	if d.Kind == "excluded" {
 		return Observation{State: "excluded", Type: "unknown"}
 	}
 	if !validPath(d.Path) {
 		return Observation{State: "invalid_path", Type: "unknown"}
 	}
-	return inspectPath(d.Path)
+	if saved, ok := cache[d.Path]; ok {
+		return saved
+	}
+	o := inspectPath(d.Path)
+	cache[d.Path] = o
+	return o
 }
 
 func Source(deps []Dependency) (Snapshot, error) {
@@ -26,8 +34,9 @@ func Source(deps []Dependency) (Snapshot, error) {
 		return Snapshot{}, errors.New("host scanning requires Linux; offline compare works on other platforms")
 	}
 	s := Snapshot{Version: Version, Phase: "source", Entries: []Entry{}}
+	cache := observations{}
 	for _, d := range deps {
-		o := observe(d)
+		o := cache.observe(d)
 		s.Entries = append(s.Entries, Entry{Dependency: d, Expected: expectedType(d, o), Source: o})
 	}
 	return s, s.Validate()
@@ -75,12 +84,13 @@ func TargetWithPaths(source Snapshot, paths map[string]string) (Snapshot, error)
 	if paths != nil {
 		target.Version = MappedVersion
 	}
+	cache := observations{}
 	for i, e := range source.Entries {
 		if paths != nil {
 			p := mappedPath(e.Dependency, paths)
 			e.TargetPath = &p
 		}
-		o := observe(e.targetDependency())
+		o := cache.observe(e.targetDependency())
 		e.Target = &o
 		target.Entries[i] = e
 	}
@@ -94,14 +104,19 @@ func ValidatePathMap(source Snapshot, paths map[string]string) error {
 	if source.Phase != "source" {
 		return errors.New("target requires a source snapshot")
 	}
-	known := map[string]bool{}
+	if len(paths) == 0 {
+		return nil
+	}
+	assignments := newAssignments()
 	for _, e := range source.Entries {
 		if e.Dependency.Kind != "excluded" {
-			known[e.Dependency.Path] = true
+			if err := assignments.add(e.Dependency.Path, mappedPath(e.Dependency, paths)); err != nil {
+				return err
+			}
 		}
 	}
 	for from, to := range paths {
-		if !known[from] || !validPath(from) || !validPath(to) {
+		if _, known := assignments.bySource[from]; !known || !validPath(from) || !validPath(to) {
 			return errors.New("path map contains an unknown source or invalid path")
 		}
 	}

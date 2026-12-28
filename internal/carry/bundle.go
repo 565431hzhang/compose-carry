@@ -26,7 +26,11 @@ func (b Bundle) Validate() error {
 }
 
 func ExportBundle(data []byte) (Bundle, error) {
-	deps, err := ParseCompose(data)
+	return ComposeOptions{}.ExportBundle(data)
+}
+
+func (opts ComposeOptions) ExportBundle(data []byte) (Bundle, error) {
+	deps, err := opts.ParseCompose(data)
 	if err != nil {
 		return Bundle{}, err
 	}

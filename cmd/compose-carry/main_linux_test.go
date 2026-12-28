@@ -166,16 +166,32 @@ services:
 		}
 	}
 	preserved := render("--no-env-resolution")
-	preservedDeps, err := carry.ParseCompose(preserved)
-	if err != nil {
-		t.Fatal("Compose --no-env-resolution output must remain valid JSON", err)
+	// Determine capability independently of the parser under test. A parser
+	// regression must never turn a real integration failure into a skip.
+	var doc struct {
+		Services map[string]map[string]json.RawMessage `json:"services"`
 	}
-	preservedCounts := map[string]int{}
-	for _, d := range preservedDeps {
-		preservedCounts[d.Kind]++
+	if err := json.Unmarshal(preserved, &doc); err != nil || doc.Services["app"] == nil {
+		t.Fatal("invalid Compose rendering", err)
 	}
-	if preservedCounts["env_file"] != 1 || preservedCounts["optional_env_file"] != 1 || preservedCounts["label_file"] != 1 {
-		t.Skip("installed Compose does not preserve service file declarations with --no-env-resolution; use a newer plugin")
+	app := doc.Services["app"]
+	if app["env_file"] == nil || app["label_file"] == nil {
+		// The legacy plugin may still return valid flattened JSON. Do not
+		// infer declarations from values or accept a partial direct pack.
+		deps, err := carry.ParseCompose(preserved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range deps {
+			if app[strings.TrimPrefix(d.Kind, "optional_")] == nil {
+				t.Fatal("inferred a file from a flattened value")
+			}
+		}
+		if _, err := (composeFlags{files: []string{input}}).render(runCompose); err == nil {
+			t.Fatal("pack silently accepted a lossy renderer")
+		}
+		t.Log("legacy Compose: verified refusal of incomplete direct pack; full path assertions run in DinD")
+		return
 	}
 	b, err := carry.ExportBundle(preserved)
 	if err != nil || len(b.Paths.Entries) != 3 || carry.SnapshotExitCode(b.Paths) != 0 {

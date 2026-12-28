@@ -8,31 +8,59 @@ Export a small `carry.json` on the source host. On the destination, see which se
 
 ## Quick start: one bundle, two commands (Linux)
 
-**Source host** — use the same Compose files, environment and profiles as your deployment:
+Install [v1.0.0 or newer](https://github.com/565431hzhang/compose-carry/releases/latest) on both hosts. **Source host** — run inside a trusted Compose project directory:
 
 ```sh
-docker compose config --no-env-resolution --format json | ./compose-carry export --config -
+./compose-carry pack
 ```
 
-**Check the `env_file` and `label_file` counts in the export summary.** By default Compose can replace file references with values. `--no-env-resolution` keeps service environment file paths on supported versions. If an expected reference is missing, upgrade Compose and re-export. See [service files](#service-environment-and-label-files).
+Review the file counts, unverified paths and exclusions. Transfer only `carry.json` using a secure channel, never the rendered configuration. By default `pack` and `export` return `0` for a successful write, not a migration verdict. Existing files are never overwritten. Use `--out another.json` to export again.
 
-No intermediate `compose.json` is needed. `--config -` reads up to 16 MiB of UTF-8 JSON from stdin in `export`, `source`, `resource-manifest` and `resources`. In Bash scripts, enable `set -o pipefail` and check the pipeline result so a Compose error is visible. If you already have a private rendered file, `./compose-carry export --config compose.json` still works.
-
-Transfer only `carry.json` using your usual secure channel. It contains source metadata and referenced external resource names, not the rendered configuration or dependency contents. Export exits `0` when written, including when the source has gaps. To keep the previous bundle, choose another filename with `--out another.json`.
-
-**Destination host — check:**
+**Destination host** — put `carry.json` in the current directory and run:
 
 ```sh
-./compose-carry check --docker-context default
+./compose-carry check
 ```
 
-Run on the destination Linux host in the filesystem namespace containing its mounts. Replace `default` with the Docker context for that host. For paths alone, run `./compose-carry check`. Without a context, the command still checks paths and marks external resources `unverified` with exit `1`. Unresolved names get `unresolved_name`, other resources get `context_required`.
+For external volumes or networks, use `./compose-carry check --docker-context default` instead, replacing `default` with the correct destination context. Omitting it still checks paths, but leaves external resources unverified and returns `1`. Run in the Linux filesystem namespace containing the actual mounts. Path checks do not follow remote Docker contexts.
 
 One report covers both sections; successful rows are hidden by default. No target snapshot file or separate compare step is needed. Use `--all` for all rows, `--format json` for automation, and `--bundle another.json` for another input. Existing `--path-map` and `--resource-map` files work when destination locations/names differ.
 
 Check returns `0` only with at least one in-scope path/resource and all scoped checks passing; gaps, unverified entries, or nothing to check return `1`; input/platform/output errors return `2`. An empty section does not fail a successful other section. `--fail-on-excluded` also fails on path exclusions, even when an overlapping external resource is present: existence does not validate what was excluded from path checks.
 
 The bundle is a strict versioned JSON file, capped at **16 MiB total**, with private `0600` output on Linux. Names/paths may still be sensitive; validation is not authentication or proof of completeness. `check` never modifies the bundle. JSON has one top-level `exit_code`, full per-section summaries and explicit `only_problems`/`fail_on_excluded` flags; filtered results are arrays, not complete inventories. The two sections may overlap, so do not add their counts as unique dependencies.
+
+## Common migrations
+
+| Scenario | Command or option |
+| --- | --- |
+| Multiple files and a profile | `./compose-carry pack -f compose.yaml -f prod.yaml --profile web --env-file prod.env` |
+| Relocate a project tree | `./compose-carry check --move /srv/app=/mnt/app` |
+| Preview before transfer | `./compose-carry inspect --move /srv/app=/mnt/app` |
+| Rebuild on the destination | `./compose-carry pack --include-build` |
+| Require two environment files and one label file | `./compose-carry pack --expect-env-files 2 --expect-label-files 1` |
+| Reject gaps and exclusions | `pack --strict` on the source; `check --fail-on-excluded` on the destination |
+
+Repeat `-f` (or `--file`), `--env-file` and `--profile` as needed. Use `-p` for the project name and `--project-directory` for its directory. Match deployment settings and environment. Path problems include a `hint` in text and JSON; the tool never creates, copies or removes dependencies for you.
+
+`pack` first probes Compose with empty files in a private temporary directory to verify that `env_file`, optional flags and `label_file` survive rendering. It then runs `docker compose config` and processes JSON in memory. It never runs `up`, builds an image or saves the rendered configuration. Trust the project and CLI: Compose can read files, interpolate variables and access remote includes. Both commands share a 60-second deadline with a 16 MiB stdout limit per command. Raw diagnostics are not printed.
+
+`pack` and `export` accept the same checks. `--expect-env-files` (including optional entries) and `--expect-label-files` are independent exact reference counts, including zero. A mismatch returns `2` without writing a bundle. Equal counts do not prove the paths are correct. `--strict` returns `1` without writing on any unverified source path, recorded exclusion, unresolved resource name or empty scope. External volumes still count as path exclusions. Strict export does not query destination Docker. Omit `--strict` to write a diagnostic bundle.
+
+### Rebuilding on the destination
+
+Runtime checks are the default. Add `--include-build` to `pack`, `export` or `source` for local `build.context` and `additional_contexts` directories, the Dockerfile relative to its context (default `Dockerfile`, none for inline definitions), and file-backed build secrets. Remote and service contexts are recorded as exclusions without storing URLs, arguments or inline content. This does not build, recursively check `COPY`, interpret `.dockerignore` or verify remote contents. Supply canonical absolute Linux contexts from rendered JSON. Use v1.0 on both hosts: older versions may reject `build_context` and `dockerfile`; file secrets use `secret`. v1.0 still reads old v1 bundles and valid v1/v2 snapshots but cannot restore previously omitted declarations.
+
+### Manual export
+
+Native Linux CI exercises service file preservation with Compose 5.8.1. Some older plugins (e.g. 2.38.2) accept the option but lose declarations. `pack` refuses such a renderer; prefer upgrading. To review and supply your own rendering:
+
+```sh
+set -o pipefail  # Bash
+docker compose config --no-env-resolution --format json | ./compose-carry export --config -
+```
+
+`export` itself never invokes Docker or probes the plugin. Use `./compose-carry export --config compose.json` for a saved file. `export`, `source`, `resource-manifest` and `resources` all accept `--config -` (16 MiB maximum). Never share rendered JSON; it may contain passwords. Check the pipeline status and exported counts. Omitted paths cannot be inferred from resolved values.
 
 ## Preview the bundle offline (optional, all platforms)
 
@@ -47,7 +75,7 @@ The maps are optional and the same validation applies as for `check`. Paths show
 
 ## Service environment and label files
 
-Compose normally merges `env_file` values into `environment` and may discard the paths. Use `--no-env-resolution` as in the quick start. Keep rendered JSON private: Compose itself may still read files and include sensitive values. `compose-carry` scans only path metadata and never copies file contents, environment values or labels into the bundle.
+Compose normally merges `env_file` values into `environment` and may discard the paths. `pack` adds `--no-env-resolution` automatically. Include it when rendering manually. Keep rendered JSON private: Compose itself may still read files and include sensitive values. `compose-carry` scans only path metadata and never copies file contents, environment values or labels into the bundle.
 
 | Service declaration | Source | Destination requirement |
 | --- | --- | --- |
@@ -83,7 +111,7 @@ This checks the declared directory, not an existing Docker volume's live mount o
 
 ## Install a packaged binary
 
-Download the package for your platform and `SHA256SUMS` from the same [release](https://github.com/565431hzhang/compose-carry/releases/latest). Use v0.9 or newer for service `env_file`/`label_file` checks; v0.8 or newer is sufficient for `inspect`, `--config -` and local named binds.
+Download the matching package and `SHA256SUMS` from the same [release](https://github.com/565431hzhang/compose-carry/releases/latest). Use v1.0 or newer on both hosts.
 
 | Host | Package suffix | Support |
 | --- | --- | --- |
@@ -96,7 +124,7 @@ Download the package for your platform and `SHA256SUMS` from the same [release](
 
 Native validation checks `GOOS/GOARCH` and executes the corresponding package, not an emulated executable. Docker queries require a configured Docker CLI/context; desktop CI uses injected query tests, not a real Docker Desktop daemon.
 
-Docker Desktop generally runs its Linux daemon in a VM. Paths on macOS or Windows do not prove that the daemon sees the same filesystem. `source`, `target`, `export`, and `check` remain Linux-only; run them in the daemon's corresponding Linux filesystem namespace.
+Docker Desktop generally runs its Linux daemon in a VM. Paths on macOS or Windows do not prove that the daemon sees the same filesystem. `pack`, `source`, `target`, `export`, and `check` remain Linux-only; run them in the daemon's corresponding Linux filesystem namespace.
 
 Download the package for your host and `SHA256SUMS` from the **same version** into a new empty directory. On Linux, verify the downloaded package before extracting (replace VERSION and ARCH with the selected release and architecture):
 
@@ -217,6 +245,8 @@ For successfully written JSON, `exit_code` equals the process exit code. An outp
 
 ## Different destination paths
 
+`inspect`, `check` and `target` accept repeated `--move /old=/new` options. A rule matches the path and its descendants, not siblings such as `/app2` for `/app`. The longest matching prefix wins; substitutions never cascade. Duplicate or unmatched prefixes and distinct sources with the same destination (including unmapped paths) are rejected. Older mapped snapshots with conflicting assignments are rejected too. This never moves files. For exceptions, use higher-priority exact overrides with `--path-map`.
+
 Create a private `paths.json` mapping exact source paths to destination paths:
 
 ```json
@@ -231,7 +261,7 @@ Create a private `paths.json` mapping exact source paths to destination paths:
 ./compose-carry compare --source source.json --target mapped.json
 ```
 
-Keys must name in-scope source dependencies; both sides must be canonical absolute Linux paths. Duplicate keys, unknown sources, non-string values and invalid paths are rejected before scanning. This is **exact matching**, not a directory-prefix rewrite: mapping `/srv/app` does not map `/srv/app/data`. Shared references use the same mapping; omitted paths keep their source location. Existing invalid source paths remain unverified and cannot be repaired through a map.
+Keys must name in-scope source dependencies; both sides must be canonical absolute Linux paths. Duplicate keys, unknown sources, non-string values and invalid paths are rejected before scanning. `--path-map` uses **exact matching**, not a directory-prefix rewrite: mapping `/srv/app` does not map `/srv/app/data`. Shared references use the same mapping; other paths use `--move` if applicable and otherwise keep their source location. Existing invalid source paths remain unverified and cannot be repaired through a map.
 
 Reports show `source_path` and `target_path` in text; JSON keeps the source in `dependency.path` and adds `target_path`. Source identity and observations are preserved. The tool does **not** change Compose configuration, move files, or verify that Compose uses the mapped paths. Review the map and the report; mapped success is only about those explicitly selected paths.
 
@@ -335,7 +365,7 @@ A scan that exits `1` still writes a valid snapshot; use it for diagnosis and co
 
 ## Safety and limits
 
-- The path workflow makes no network calls, dependency file-content reads, recursive directory walks, or modifications to scanned paths; `resources` and `check` with an explicit context query Docker. Linux scanning uses metadata-only handles and rejects symlinks at every path component.
+- The metadata scanner itself makes no network calls, dependency file-content reads, recursive directory walks, or modifications to scanned paths; `resources` and `check` with an explicit context query Docker. Linux scanning uses metadata-only handles and rejects symlinks at every path component.
 - Reads of the explicitly supplied Compose JSON and snapshot files are necessary. Inputs and generated snapshots are limited to 16 MiB; an oversized snapshot is rejected before creating an output file. Outputs use mode `0600` on Linux; stdout reports and redirected JSON inherit your shell's permissions.
 - Service names, references and absolute paths can still reveal sensitive metadata. Do not publish real snapshots. There is no general-purpose redaction or signing mechanism.
 - A snapshot is a point-in-time observation, not proof of identity, freshness or authenticity. IDs detect inconsistent metadata, not maliciously coordinated edits. Two snapshots with identical dependencies and source observations are compatible regardless of which hosts produced them; choose the right files.
@@ -369,7 +399,7 @@ The resource integration test is opt-in locally and explicitly enabled on dispos
 
 Two source jobs run concurrently on standard `ubuntu-24.04` and `ubuntu-24.04-arm`. Each runs two independent privileged DinD containers: source and destination. The scanner executes inside the corresponding filesystem namespace as UID 1000 with zero effective capabilities; only daemon setup is privileged. Tests cover missing/type-mismatched paths, repairs, mapping, symlinks, permission denial and independent external resources. No host Docker socket is mounted and no daemon TCP port is published.
 
-Two destination jobs then run concurrently, checking an actual AMD64-generated export bundle on native ARM64 and the reverse. The source pipes the rendered configuration into `export`. The destination tests missing resources, a missing named bind directory, a file in its place, missing service files, an unexpected optional environment file, repairs, context diagnostics and strict exclusions. With both maps applied, the test compares every path and resource name in `inspect` with the actual `check`. It transfers no source configuration and writes no target snapshot. Only a small synthetic bundle, bounded with its envelope to 16 KiB after base64 encoding, crosses jobs through outputs; missing/mismatched outputs fail the test. No QEMU or external relay is used. These are container-isolated environments, not two physical servers.
+Two destination jobs then run concurrently, checking an actual AMD64-generated export bundle on native ARM64 and the reverse. The source pipes the rendered configuration into `export`. The destination tests missing resources, a missing named bind directory, a file in its place, missing service files, an unexpected optional environment file, repairs, context diagnostics and strict exclusions. With both maps applied, the test compares every path and resource name in `inspect` with the actual `check`. It transfers no source configuration and writes no target snapshot. Only a small synthetic bundle, bounded with its envelope to 16 KiB after base64 encoding, crosses jobs through outputs; missing/mismatched outputs fail the test. No QEMU or external relay is used. These are container-isolated environments, not two physical servers. Same-architecture tests also compare direct and streamed bundles, verify rejected exports leave no bundle and exercise a profile, build inputs, a relocated tree and a missing Dockerfile.
 
 All jobs require a public repository and use standard runners. All test jobs stop after 25 minutes. Desktop jobs use standard `windows-2022`, `windows-11-arm`, `macos-15-intel` and `macos-15`, with explicit native OS/architecture assertions. Setup caches are disabled; no Actions artifacts or persistent build caches are uploaded. Packages exist only temporarily on the runner and are removed after tests. DinD containers and their anonymous volumes are removed on normal/failure exits with an always-run fallback; GitHub disposes of the runner after hard cancellation. Explicit tag-triggered Release attachments are separate from test artifacts. Free execution relies on GitHub's public-repository standard-runner policy; these safeguards do not control other account workflows or charges.
 

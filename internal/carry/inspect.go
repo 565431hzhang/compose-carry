@@ -24,6 +24,7 @@ type PlannedPath struct {
 	Expected   string      `json:"expected"`
 	Source     Observation `json:"source"`
 	Status     string      `json:"status"`
+	Hint       string      `json:"hint,omitempty"`
 	TargetPath string      `json:"target_path"`
 }
 
@@ -58,6 +59,7 @@ func InspectBundle(b Bundle, paths map[string]string, mapping ResourceMap) (Insp
 			p.Status = "source_ok"
 			view.Summary.SourceOK++
 		}
+		p.Hint = pathHint(p.Status, p.Source)
 		view.Paths = append(view.Paths, p)
 	}
 	view.Summary.ExternalResources = len(b.Resources.Resources)

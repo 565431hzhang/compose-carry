@@ -15,14 +15,17 @@ import (
 const usage = `compose-carry ` + buildinfo.Version + ` — check host paths, external volumes and networks before a Compose move
 
 Recommended (Linux):
-  docker compose config --no-env-resolution --format json | compose-carry export --config -
+  compose-carry pack                     # trusted Compose project -> carry.json
+  compose-carry check                    # destination; add --docker-context NAME for external resources
+  compose-carry pack --help              # profiles, -f, --include-build, --strict and counts
+  compose-carry export --config FILE|-   # already rendered; no Docker needed
   compose-carry inspect [--bundle carry.json] [--path-map paths.json] [--resource-map names.json] [--format text|json]
-  compose-carry check [--docker-context NAME] [--all]
+  Move a tree: compose-carry check --move /srv/app=/mnt/app [--all]
   Transfer carry.json between hosts. Optional inspect works offline on all platforms.
 
 Advanced commands:
-  compose-carry source --config compose.json --out source.json
-  compose-carry target --manifest source.json [--path-map paths.json] --out target.json
+  compose-carry source --config compose.json [--include-build] --out source.json
+  compose-carry target --manifest source.json [--path-map paths.json] [--move OLD=NEW] --out target.json
   compose-carry compare --source source.json --target target.json --format text|json
     [--only-problems] [--fail-on-excluded]
   compose-carry resource-manifest --config compose.json --out resources.json
@@ -46,7 +49,8 @@ Exit codes: 0 scoped checks pass or export/preview succeeds; 1 gaps/unverified/n
 func emptyOption(flags *flag.FlagSet) string {
 	var name string
 	flags.Visit(func(f *flag.Flag) {
-		if f.Value.String() == "" && name == "" {
+		// Func flags validate every occurrence themselves and always stringify as "".
+		if v, ok := f.Value.(flag.Getter); ok && v.Get() == "" && name == "" {
 			name = f.Name
 		}
 	})
@@ -84,7 +88,9 @@ func run(args []string, out, errOut io.Writer) int {
 		return 2
 	}
 	if args[0] == "--help" || args[0] == "help" || args[0] == "-h" {
-		fmt.Fprint(out, usage)
+		if _, err := fmt.Fprint(out, usage); err != nil {
+			return fail(fmt.Errorf("cannot write help"))
+		}
 		return 0
 	}
 	if args[0] == "--version" {
@@ -93,7 +99,7 @@ func run(args []string, out, errOut io.Writer) int {
 		}
 		return 0
 	}
-	if args[0] == "export" || args[0] == "check" || args[0] == "inspect" {
+	if args[0] == "pack" || args[0] == "export" || args[0] == "check" || args[0] == "inspect" {
 		return runBundle(args[0], args[1:], out, errOut, queryDocker)
 	}
 	if args[0] == "resource-manifest" {
@@ -106,11 +112,15 @@ func run(args []string, out, errOut io.Writer) int {
 	flags.SetOutput(io.Discard)
 	var config, manifest, output, sourcePath, targetPath, format, pathMap string
 	var onlyProblems, failOnExcluded bool
+	var moves []string
+	var opts carry.ComposeOptions
 	switch args[0] {
 	case "source":
+		flags.BoolVar(&opts.IncludeBuild, "include-build", false, "include local build inputs")
 		flags.StringVar(&config, "config", "", "Compose JSON")
 		flags.StringVar(&output, "out", "", "new snapshot")
 	case "target":
+		repeated(flags, "move", &moves)
 		flags.StringVar(&manifest, "manifest", "", "source snapshot")
 		flags.StringVar(&pathMap, "path-map", "", "JSON object mapping exact source paths to target paths")
 		flags.StringVar(&output, "out", "", "new snapshot")
@@ -125,7 +135,9 @@ func run(args []string, out, errOut io.Writer) int {
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if err == flag.ErrHelp {
-			fmt.Fprint(out, usage)
+			if _, err := fmt.Fprint(out, usage); err != nil {
+				return fail(fmt.Errorf("cannot write help"))
+			}
 			return 0
 		}
 		return fail(fmt.Errorf("invalid arguments; use --help"))
@@ -191,6 +203,9 @@ func run(args []string, out, errOut io.Writer) int {
 				if _, err := fmt.Fprintf(out, "%-18s service=%q kind=%s source_path=%q target_path=%q ref=%q expected=%s source=%s/%s target=%s/%s\n", r.Status, r.Dependency.Service, r.Dependency.Kind, r.Dependency.Path, r.TargetPath, r.Dependency.Reference, r.Expected, r.Source.State, r.Source.Type, r.Target.State, r.Target.Type); err != nil {
 					return fail(fmt.Errorf("cannot write report"))
 				}
+				if err := writePathHint(out, r.Hint); err != nil {
+					return fail(fmt.Errorf("cannot write report"))
+				}
 			}
 			if _, err := fmt.Fprintf(out, "In-scope paths: %d; excluded entries: %d; exit: %d\n", report.Checked, report.Excluded, report.ExitCode); err != nil {
 				return fail(fmt.Errorf("cannot write report"))
@@ -211,7 +226,7 @@ func run(args []string, out, errOut io.Writer) int {
 		data, err = readConfig(config)
 		if err == nil {
 			var deps []carry.Dependency
-			deps, err = carry.ParseCompose(data)
+			deps, err = opts.ParseCompose(data)
 			if err == nil {
 				snapshot, err = carry.Source(deps)
 			}
@@ -226,6 +241,9 @@ func run(args []string, out, errOut io.Writer) int {
 			if err == nil {
 				paths, err = carry.ParsePathMap(data)
 			}
+		}
+		if err == nil {
+			paths, err = carry.ExpandMoves(source, paths, moves)
 		}
 		if err == nil {
 			snapshot, err = carry.TargetWithPaths(source, paths)

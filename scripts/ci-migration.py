@@ -54,6 +54,7 @@ class Servers:
         actual = self.execute(name, ['uname', '-m']).decode().strip()
         assert actual == {'amd64': 'x86_64', 'arm64': 'aarch64'}[self.arch], actual
         self.execute(name, ['compose-carry', '--version'])
+        print('Compose:', self.execute(name, ['docker', 'compose', 'version', '--short']).decode().strip(), flush=True)
         print(f'Native {self.arch} {role}: non-root scanner, zero effective capabilities', flush=True)
         return name
 
@@ -63,6 +64,49 @@ class Servers:
 
     def get(self, name, filename):
         return self.execute(name, ['cat', '/carry/' + filename])
+
+    def pack_project(self, name, rendered, expected_bundle):
+        # Compare the two public entry points on exactly the same project.
+        args = ['compose-carry', 'pack', '-f', '/carry/compose-clean.json',
+                '--expect-env-files', '2', '--expect-label-files', '1']
+        self.execute(name, args + ['--out', '/carry/packed.json'])
+        assert json.loads(self.get(name, 'packed.json')) == json.loads(expected_bundle)
+        self.execute(name, args + ['--strict', '--out', '/carry/rejected.json'], expected=1)
+        self.execute(name, ['compose-carry', 'export', '--config', '-', '--expect-env-files', '3',
+                            '--out', '/carry/rejected.json'], rendered, expected=2)
+        self.execute(name, ['test', '!', '-e', '/carry/rejected.json'])
+        print('PASS: direct pack matches streamed export; strict and count errors write no bundle', flush=True)
+
+        # Build inputs are opt-in. Use default file discovery, a real profile,
+        # a shared build secret and a separate local build context.
+        self.shell(name, 'mkdir /carry/project /carry/project/src /carry/project/base; '
+                         'chown -R 1000:1000 /carry/project')
+        self.put(name, 'project/src/Dockerfile', b'FROM scratch\n# private-build-body\n')
+        self.put(name, 'project/token', b'private-build-secret\n')
+        project = {'name': 'carry-build', 'services': {'worker': {
+            'profiles': ['rebuild'], 'build': {'context': './src', 'dockerfile': 'Dockerfile',
+                'additional_contexts': {'base': './base'}, 'secrets': ['token'],
+                'args': {'VALUE': 'private-build-argument'}}}}, 'secrets': {'token': {'file': './token'}}}
+        self.put(name, 'project/compose.yaml', json.dumps(project).encode())
+        self.execute(name, ['sh', '-ec', 'cd /carry/project && compose-carry pack --profile rebuild --include-build --strict'])
+        bundle = self.get(name, 'project/carry.json')
+        assert b'private-build' not in bundle
+        entries = json.loads(bundle)['paths']['entries']
+        assert len(entries) == 4 and {(e['dependency']['path'], e['expected']) for e in entries} == {
+            ('/carry/project/src', 'directory'), ('/carry/project/base', 'directory'),
+            ('/carry/project/src/Dockerfile', 'file'), ('/carry/project/token', 'file')}
+        self.shell(name, 'mv /carry/project /carry/rebuilt')
+        moved = ['--bundle', '/carry/rebuilt/carry.json', '--move', '/carry/project=/carry/rebuilt', '--format', 'json']
+        preview = json.loads(self.execute(name, ['compose-carry', 'inspect'] + moved))
+        checked = json.loads(self.execute(name, ['compose-carry', 'check', '--all'] + moved))
+        assert checked['paths']['summary']['matched'] == 4
+        assert {p['target_path'] for p in preview['paths']} == {p['target_path'] for p in checked['paths']['results']}
+        self.shell(name, 'rm /carry/rebuilt/src/Dockerfile')
+        gap = json.loads(self.execute(name, ['compose-carry', 'check'] + moved, expected=1))
+        assert gap['paths']['summary']['target_missing'] == 1
+        problem, = gap['paths']['results']
+        assert problem['dependency']['kind'] == 'dockerfile' and problem['hint']
+        print('PASS: real Compose profile, build inputs, directory move and missing Dockerfile', flush=True)
 
     def source(self, name):
         self.shell(name, 'mkdir /carry/data /carry/shared /carry/locked; touch /carry/config /carry/locked/file; '
@@ -101,6 +145,7 @@ class Servers:
         assert b'private-ci-env-file' not in bundle and b'private-ci-label' not in bundle
         paths = json.loads(bundle)['paths']['entries']
         assert {e['dependency']['kind'] for e in paths} == {'bind', 'named_bind', 'excluded', 'config', 'env_file', 'optional_env_file', 'label_file'}
+        self.pack_project(name, rendered, bundle)
         print('PASS: streamed export bundle retains service file metadata without configuration secrets', flush=True)
         return bundle
 
@@ -145,6 +190,11 @@ class Servers:
         print('PASS: an extra optional env_file alone fails the destination check', flush=True)
         self.shell(name, 'mv /carry/data /carry/moved; mv /carry/shared /carry/relocated; mv /carry/app.env /carry/renamed.env')
         self.put(name, 'paths.json', b'{"/carry/data":"/carry/moved","/carry/shared":"/carry/relocated","/carry/app.env":"/carry/renamed.env"}')
+        # Exercise a subtree move and an exact override on every target,
+        # including the reverse-architecture jobs. Neither moves real files.
+        self.put(name, 'tree.json', b'{"/carry/shared":"/carry/relocated","/carry/app.env":"/carry/renamed.env"}')
+        tree = ['--move', '/carry/data=/carry/moved', '--path-map', '/carry/tree.json']
+        assert json.loads(self.execute(name, args + tree))['paths']['summary']['matched'] == 6
         args += ['--path-map', '/carry/paths.json']
         preview = json.loads(self.execute(name, ['compose-carry', 'inspect', '--bundle', '/carry/carry.json', '--format', 'json',
                                                 '--path-map', '/carry/paths.json', '--resource-map', '/carry/names.json']))

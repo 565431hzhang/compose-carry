@@ -11,14 +11,22 @@ import (
 )
 
 const bundleUsage = `Recommended Linux workflow:
-  docker compose config --no-env-resolution --format json | compose-carry export --config - [--out carry.json]
-  compose-carry export --config compose.json [--out carry.json]
+  compose-carry pack [-f FILE ...] [--profile NAME ...] [--env-file FILE ...]
+    [-p NAME] [--project-directory DIR] [export options]
+  compose-carry export --config FILE|- [export options]
+  Export options: [--out carry.json] [--include-build] [--strict]
+    [--expect-env-files N] [--expect-label-files N]
   compose-carry inspect [--bundle carry.json] [--path-map paths.json]
     [--resource-map names.json] [--format text|json]
   compose-carry check [--bundle carry.json] [--docker-context NAME]
     [--path-map paths.json] [--resource-map names.json] [--all]
     [--fail-on-excluded] [--format text|json]
-Transfer only carry.json yourself. Export never queries Docker; success means written, not verified.
+Pack runs docker compose config in a trusted project; export reads rendered JSON without Docker.
+Transfer only carry.json yourself. Success means written, not verified.
+--include-build checks local contexts, Dockerfiles and file-backed build secrets.
+--strict stops before writing on source gaps, exclusions, unresolved names or no checks (exit 1).
+Expected reference count mismatch stops before writing (exit 2). Optional env files count too.
+Inspect/check/target: repeat --move /old=/new for whole trees; exact --path-map entries win.
 Only env_file and label_file paths retained by Compose can be checked. Review the exported counts.
 Optional env files must be present as files on both hosts or absent on both.
 Inspect previews source observations and mapped names/paths offline, on any platform.
@@ -26,19 +34,21 @@ Inspect exits 0 for a valid preview (even with source gaps), 2 on errors; it nev
 Check scans local paths; a Docker context may point elsewhere. No context means external resources stay unverified.
 Default output hides successful rows, not exclusions. --all changes display only.
 Strict exclusions apply to the path section, even when external resources are present.
-Export exits 0 when written, 2 on errors. Check exits 0 for scoped success, 1 for gaps/unverified/no checks, 2 on errors.
+Pack/export exit 0 when written, 1 on strict rejection, 2 on errors. Check exits 0 for scoped success, 1 for gaps/unverified/no checks, 2 on errors.
 `
 
 func runBundle(command string, args []string, out, errOut io.Writer, runner resourceRunner) int {
 	fail := func(err error) int { fmt.Fprintln(errOut, "error:", err); return 2 }
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	var config, output, bundle, contextName, pathMap, resourceMap, format string
+	var bundle, contextName, pathMap, resourceMap, format string
+	var export exportOptions
+	var moves []string
 	var all, strict bool
-	if command == "export" {
-		flags.StringVar(&config, "config", "", "rendered Compose JSON")
-		flags.StringVar(&output, "out", "carry.json", "new check bundle")
+	if command == "export" || command == "pack" {
+		export.register(flags, command)
 	} else {
+		repeated(flags, "move", &moves)
 		flags.StringVar(&bundle, "bundle", "carry.json", "source check bundle")
 		flags.StringVar(&pathMap, "path-map", "", "exact path mappings")
 		flags.StringVar(&resourceMap, "resource-map", "", "exact resource name mappings")
@@ -65,66 +75,10 @@ func runBundle(command string, args []string, out, errOut io.Writer, runner reso
 		return fail(fmt.Errorf("--%s requires a nonempty value", name))
 	}
 	if command != "inspect" && runtime.GOOS != "linux" {
-		return fail(fmt.Errorf("export/check host scanning requires Linux; use inspect or compare for offline review"))
+		return fail(fmt.Errorf("pack/export/check host scanning requires Linux; use inspect or compare for offline review"))
 	}
-	if command == "export" {
-		if config == "" || output == "" {
-			return fail(fmt.Errorf("export requires --config and a nonempty output path"))
-		}
-		data, err := readConfig(config)
-		if err != nil {
-			return fail(err)
-		}
-		b, err := carry.ExportBundle(data)
-		if err != nil {
-			return fail(err)
-		}
-		if err := carry.WriteBundle(output, b); err != nil {
-			return fail(err)
-		}
-		var unverified, excluded, checked, envFiles, labelFiles, optionalAbsent int
-		for _, e := range b.Paths.Entries {
-			switch e.Dependency.Kind {
-			case "excluded":
-				excluded++
-				continue
-			case "env_file", "optional_env_file":
-				envFiles++
-				if e.Expected == "absent" {
-					optionalAbsent++
-				}
-			case "label_file":
-				labelFiles++
-			}
-			checked++
-			if !e.SourceOK() {
-				unverified++
-			}
-		}
-		unresolved := 0
-		for _, r := range b.Resources.Resources {
-			if carry.UnresolvedName(r.Name) {
-				unresolved++
-			}
-		}
-		_, err = fmt.Fprintf(out, "Exported %q: paths=%d source_unverified=%d path_excluded=%d external_resources=%d (not queried) unresolved_names=%d.\nService file references: env_file=%d (optional_absent=%d) label_file=%d. Only paths retained by Compose are checked.\nExport is not verification. Names and paths may be sensitive.\n", output, checked, unverified, excluded, len(b.Resources.Resources), unresolved, envFiles, optionalAbsent, labelFiles)
-		if err != nil {
-			return fail(fmt.Errorf("cannot write export summary; bundle was already written"))
-		}
-		switch {
-		case checked+len(b.Resources.Resources) == 0:
-			_, err = fmt.Fprintln(out, "No in-scope dependencies to check.")
-		case unverified != 0 || unresolved != 0:
-			_, err = fmt.Fprintln(out, "Run compose-carry inspect to review source issues before transfer. For a custom filename, add --bundle PATH.")
-		case len(b.Resources.Resources) != 0:
-			_, err = fmt.Fprintln(out, "Transfer this file, then run compose-carry check --docker-context NAME on the destination. For a custom filename, add --bundle PATH.")
-		default:
-			_, err = fmt.Fprintln(out, "Transfer this file, then run compose-carry check on the destination. For a custom filename, add --bundle PATH.")
-		}
-		if err != nil {
-			return fail(fmt.Errorf("cannot write export summary; bundle was already written"))
-		}
-		return 0
+	if command == "export" || command == "pack" {
+		return export.export(command, out, errOut, runCompose)
 	}
 	if format != "text" && format != "json" {
 		return fail(fmt.Errorf("--format must be text or json"))
@@ -151,6 +105,10 @@ func runBundle(command string, args []string, out, errOut io.Writer, runner reso
 		if err != nil {
 			return fail(err)
 		}
+	}
+	paths, err = carry.ExpandMoves(b.Paths, paths, moves)
+	if err != nil {
+		return fail(err)
 	}
 	if resourceMap != "" {
 		data, err = carry.ReadInput(resourceMap)
@@ -205,6 +163,9 @@ func writeBundleReport(out io.Writer, r carry.BundleReport) error {
 	}
 	for _, item := range r.Paths.Results {
 		if _, err := fmt.Fprintf(out, "path %-18s service=%q kind=%s ref=%q source_path=%q target_path=%q expected=%s source=%s/%s target=%s/%s\n", item.Status, item.Dependency.Service, item.Dependency.Kind, item.Dependency.Reference, item.Dependency.Path, item.TargetPath, item.Expected, item.Source.State, item.Source.Type, item.Target.State, item.Target.Type); err != nil {
+			return err
+		}
+		if err := writePathHint(out, item.Hint); err != nil {
 			return err
 		}
 	}

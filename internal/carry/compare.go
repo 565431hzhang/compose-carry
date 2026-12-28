@@ -5,7 +5,7 @@ import (
 	"sort"
 )
 
-const Scope = "Host paths for direct binds, local named binds, service env/label files and file configs/secrets: existence and type only. Contents, permissions and application readiness are not verified."
+const Scope = "Host paths for direct binds, local named binds, service env/label files, file configs/secrets and any included build inputs: existence and type only. Contents, permissions and application readiness are not verified."
 
 type Result struct {
 	Dependency Dependency  `json:"dependency"`
@@ -13,6 +13,7 @@ type Result struct {
 	Source     Observation `json:"source"`
 	Target     Observation `json:"target"`
 	Status     string      `json:"status"`
+	Hint       string      `json:"hint,omitempty"`
 	TargetPath string      `json:"target_path"`
 }
 
@@ -89,6 +90,11 @@ func Compare(source, target Snapshot) (Report, error) {
 		default:
 			result.Status = t.targetStatus()
 		}
+		obs := result.Target
+		if result.Status == "source_unverified" {
+			obs = result.Source
+		}
+		result.Hint = pathHint(result.Status, obs)
 		switch result.Status {
 		case "matched":
 			report.Summary.Matched++

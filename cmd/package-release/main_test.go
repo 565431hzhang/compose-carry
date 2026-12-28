@@ -249,10 +249,24 @@ func smokeOffline(t *testing.T, executable string) {
 	if json.Unmarshal(out, &view) != nil || view.Kind != "compose-carry.inspect" || view.Summary.SourceOK != 1 || view.Summary.OptionalAbsent != 1 || len(view.Resources) != 1 || view.Resources[0].Status != "planned" {
 		t.Fatal(string(out))
 	}
+	out = invoke(0, "inspect", "--bundle", previewFile, "--move", "/srv=/relocated", "--format", "json")
+	if json.Unmarshal(out, &view) != nil || len(view.Paths) != 2 {
+		t.Fatal("bad mapped preview")
+	}
+	for _, p := range view.Paths {
+		if !strings.HasPrefix(p.TargetPath, "/relocated/") {
+			t.Fatal("incorrect preview mapping")
+		}
+	}
+	invoke(2, "inspect", "--bundle", previewFile, "--move", "/unused=/other")
+	if !bytes.Contains(invoke(0, "pack", "--help"), []byte("--include-build")) {
+		t.Fatal("incomplete pack help")
+	}
 	if runtime.GOOS != "linux" {
 		for _, args := range [][]string{
 			{"source", "--config", config, "--out", "no-source.json"},
 			{"target", "--manifest", sp, "--out", "no-target.json"},
+			{"pack", "-f", "compose.yaml"},
 			{"export", "--config", config, "--out", "no-bundle.json"},
 			{"check", "--bundle", "missing.json"},
 		} {

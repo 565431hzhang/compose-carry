@@ -56,12 +56,17 @@ func dockerEnvironment(env []string) []string {
 }
 
 func boundedCommand(ctx context.Context, limit int, program string, args ...string) ([]byte, error) {
+	// Even --context default otherwise inherits DOCKER_HOST and TLS overrides.
+	return runBounded(ctx, limit, dockerEnvironment(os.Environ()), nil, program, args...)
+}
+
+func runBounded(ctx context.Context, limit int, env []string, stdin io.Reader, program string, args ...string) ([]byte, error) {
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()
 	output := &cappedOutput{limit: limit, cancel: cancel}
 	cmd := exec.CommandContext(child, program, args...)
-	// Even --context default otherwise inherits DOCKER_HOST and TLS overrides.
-	cmd.Env = dockerEnvironment(os.Environ())
+	cmd.Env = env
+	cmd.Stdin = stdin
 	cmd.Stdout = output
 	cmd.Stderr = io.Discard
 	cmd.WaitDelay = time.Second

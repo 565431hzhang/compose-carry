@@ -116,6 +116,10 @@ func array(obj map[string]json.RawMessage, key string) ([]json.RawMessage, error
 	if !exists {
 		return nil, nil
 	}
+	return rawArray(raw)
+}
+
+func rawArray(raw json.RawMessage) ([]json.RawMessage, error) {
 	var a []json.RawMessage
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &a) != nil {
 		return nil, errors.New("invalid array")
@@ -217,7 +221,14 @@ func serviceFile(field string, raw json.RawMessage) (kind, path string, err erro
 }
 
 func ParseCompose(data []byte) ([]Dependency, error) {
-	deps, err := parseCompose(data)
+	return ComposeOptions{}.ParseCompose(data)
+}
+
+func (opts ComposeOptions) ParseCompose(data []byte) ([]Dependency, error) {
+	deps, err := opts.parseCompose(data)
+	if errors.Is(err, errBuildInput) {
+		return nil, errBuildInput
+	}
 	if errors.Is(err, errNamedBindDevice) {
 		return nil, errNamedBindDevice
 	}
@@ -227,7 +238,7 @@ func ParseCompose(data []byte) ([]Dependency, error) {
 	return deps, nil
 }
 
-func parseCompose(data []byte) ([]Dependency, error) {
+func (opts ComposeOptions) parseCompose(data []byte) ([]Dependency, error) {
 	if err := checkJSON(data); err != nil {
 		return nil, err
 	}
@@ -344,8 +355,27 @@ func parseCompose(data []byte) ([]Dependency, error) {
 			}
 			deps = append(deps, dependency(service, kind, reference, source))
 		}
-		for _, field := range []string{"configs", "secrets"} {
-			refs, err := array(svc, field)
+		// Build secrets reference the same top-level definitions as runtime
+		// secrets but have independent references and identities.
+		type refsGroup struct {
+			field, ref string
+			raw        json.RawMessage
+		}
+		groups := []refsGroup{{"configs", "configs", svc["configs"]}, {"secrets", "secrets", svc["secrets"]}}
+		if raw, ok := svc["build"]; ok && opts.IncludeBuild {
+			paths, secrets, err := buildPaths(service, raw)
+			if err != nil {
+				return nil, err
+			}
+			deps = append(deps, paths...)
+			groups = append(groups, refsGroup{"secrets", "build.secrets", secrets})
+		}
+		for _, group := range groups {
+			if group.raw == nil {
+				continue
+			}
+			field := group.field
+			refs, err := rawArray(group.raw)
 			if err != nil {
 				return nil, err
 			}
@@ -372,14 +402,14 @@ func parseCompose(data []byte) ([]Dependency, error) {
 				if err != nil {
 					return nil, err
 				}
-				reference := fmt.Sprintf("%s[%d]:%s", field, i, name)
+				reference := fmt.Sprintf("%s[%d]:%s", group.ref, i, name)
 				path, err := text(def, "file", false)
 				if err != nil {
 					return nil, err
 				}
-				excluded := false
-				if external, ok := def["external"]; ok && !bytes.Equal(bytes.TrimSpace(external), []byte("false")) {
-					excluded = true
+				excluded, err := isExternal(def)
+				if err != nil {
+					return nil, err
 				}
 				for _, key := range []string{"environment", "content", "driver", "template_driver"} {
 					if _, ok := def[key]; ok {
